@@ -25,4 +25,14 @@ enum ProcessEnergy {
             samples[index].energyWatts = cpuWatts * max(samples[index].cpuPercent, 0) / totalCPU
         }
     }
+
+    // No per-process GPU energy counter exists, so each process is charged the GPU's power in proportion to its GPU time.
+    static func chargeGPU(gpuWatts: Double, across samples: inout [ProcessSample]) {
+        guard gpuWatts > 0 else { return }
+        let totalGPU = samples.reduce(0) { $0 + max($1.gpuPercent, 0) }
+        guard totalGPU > 0 else { return }
+        for index in samples.indices {
+            samples[index].energyWatts += gpuWatts * max(samples[index].gpuPercent, 0) / totalGPU
+        }
+    }
 }

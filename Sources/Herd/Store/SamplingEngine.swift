@@ -80,6 +80,9 @@ actor SamplingEngine {
         if !powerSampler.isAvailable, let cpuWatts = system.power?.cpuWatts {
             ProcessEnergy.apportion(cpuWatts: cpuWatts, across: &samples)
         }
+        if let gpuWatts = system.power?.gpuWatts {
+            ProcessEnergy.chargeGPU(gpuWatts: gpuWatts, across: &samples)
+        }
         let groups = grouper.group(samples, regularAppPids: regularAppPids)
         return Frame(date: Date(), elapsed: elapsedSinceLastTick(), system: system, groups: groups, processCount: samples.count)
     }
