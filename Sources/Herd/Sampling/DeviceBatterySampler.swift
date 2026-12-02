@@ -3,23 +3,22 @@ import Foundation
 import IOKit.ps
 
 final class DeviceBatterySampler {
-    private static let refreshNanoseconds: UInt64 = 30_000_000_000
+    // Only phones are throttled: a cable session takes seconds, while accessories cost about 0.1 ms and are read every tick to track macOS.
+    private static let phoneRefreshNanoseconds: UInt64 = 30_000_000_000
 
     private let phones = PhoneBatteryReader()
-    private var accessories: [DeviceBattery] = []
-    private var readAt: UInt64?
+    private var phonesReadAt: UInt64?
 
     func sample() -> [DeviceBattery] {
         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        if readAt.map({ now - $0 >= Self.refreshNanoseconds }) ?? true {
-            readAt = now
-            accessories = AccessoryBatteries.read()
+        if phonesReadAt.map({ now - $0 >= Self.phoneRefreshNanoseconds }) ?? true {
+            phonesReadAt = now
             phones.refresh()
         }
         let wired = phones.latest
         // A phone on a cable is read directly, which is fresher than its last report.
         let reported = ReportedBatteries.shared.devices().filter { report in !wired.contains { $0.name == report.name } }
-        return wired + reported + accessories
+        return wired + reported + AccessoryBatteries.read()
     }
 }
 

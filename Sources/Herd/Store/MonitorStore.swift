@@ -236,7 +236,7 @@ final class MonitorStore {
                 saveHistoryIfDue(at: frame.date)
                 alerts.evaluate(frame, maxGap: max(interval.rawValue * Self.gapIntervals, Self.alertGapFloor))
             } else {
-                archive.recordUsage(groups: frame.groups, elapsed: elapsed, rateWindow: rateWindow, at: frame.date)
+                archive.recordUsage(frame.system, groups: frame.groups, elapsed: elapsed, rateWindow: rateWindow, at: frame.date)
             }
         }
         latestFrame = frame

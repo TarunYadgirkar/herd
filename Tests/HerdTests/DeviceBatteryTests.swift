@@ -44,6 +44,12 @@ import Testing
         #expect(devices.first?.details.first == .init(label: "Type", value: "Mouse"))
     }
 
+    @Test func levelsShowWholePercentsAndNeverRoundUpToFull() {
+        #expect(Format.batteryLevel(7) == "7%")
+        #expect(Format.batteryLevel(99.6) == "99%")
+        #expect(Format.batteryLevel(100) == "100%")
+    }
+
     @Test func theMacsOwnBatteryAndAbsentAccessoriesAreLeftOut() {
         let internalBattery: [String: Any] = ["Type": "InternalBattery", "Name": "InternalBattery-0", "Current Capacity": 76, "Max Capacity": 100]
         let away = Self.source("Keyboard", category: "Keyboard", percent: 50, extra: ["Is Present": false])

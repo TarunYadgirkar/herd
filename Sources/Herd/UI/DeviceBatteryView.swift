@@ -22,7 +22,7 @@ struct DeviceBatteryView: View {
     private func content(_ device: DeviceBattery, percent: Double) -> some View {
         PerformanceHeader(
             title: device.name,
-            value: Format.percent(percent),
+            value: Format.batteryLevel(percent),
             symbol: BatteryGlyph.symbol(percent: percent, isPowered: device.isCharging),
             symbolTint: BatteryGlyph.tint(percent: percent, isCharging: device.isCharging, isOnAC: false),
             symbolLabel: Self.status(device),
@@ -48,7 +48,7 @@ struct DeviceBatteryView: View {
     private static func stat(_ cell: DeviceBattery.Cell) -> PerformanceStat {
         PerformanceStat(
             label: cell.label ?? "Battery",
-            value: Format.percent(cell.percent),
+            value: Format.batteryLevel(cell.percent),
             help: cell.isCharging ? "Charging" : nil,
             level: cell.percent / 100,
             tint: BatteryGlyph.levelTint(percent: cell.percent, isCharging: cell.isCharging)

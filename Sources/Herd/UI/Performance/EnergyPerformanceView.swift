@@ -3,6 +3,7 @@ import SwiftUI
 struct EnergyPerformanceView: View {
     let context: PerformanceContext
     let usage: [AppUsage]
+    let otherHardware: Double
 
     private static let secondsPerHour = 3_600.0
 
@@ -21,7 +22,7 @@ struct EnergyPerformanceView: View {
                 context: context,
                 contributors: .energy
             )
-            EnergyTodayCard(usage: usage)
+            EnergyTodayCard(usage: usage, otherHardware: otherHardware)
         } else {
             SectionMessage(title: PerformanceCopy.unavailable, symbol: PerformanceSection.energy.symbol)
         }
@@ -66,6 +67,7 @@ struct EnergyPerformanceView: View {
 
 private struct EnergyTodayCard: View {
     let usage: [AppUsage]
+    let otherHardware: Double
 
     private static let rowLimit = 15
     private static let numberWidth: CGFloat = 84
@@ -84,7 +86,7 @@ private struct EnergyTodayCard: View {
         Grid(alignment: .leading, horizontalSpacing: Theme.groupSpacing, verticalSpacing: Theme.itemSpacing) {
             GridRow {
                 Text("App")
-                numberHeader("CPU Energy")
+                numberHeader("Energy")
                 numberHeader("CPU time")
                 numberHeader("Network")
                 numberHeader("Disk")
@@ -101,6 +103,18 @@ private struct EnergyTodayCard: View {
                     number(PerformanceFormat.bytes(row.networkBytes))
                     number(PerformanceFormat.bytes(row.diskBytes))
                 }
+            }
+            if otherHardware > 0 {
+                GridRow {
+                    Label("Display, radios and other hardware", systemImage: "display")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    number(PerformanceFormat.wattHours(otherHardware))
+                    number(PerformanceFormat.missing)
+                    number(PerformanceFormat.missing)
+                    number(PerformanceFormat.missing)
+                }
+                .foregroundStyle(.secondary)
             }
         }
     }
