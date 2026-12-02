@@ -140,7 +140,7 @@ private struct Sidebar: View {
                         SidebarRow(
                             title: device.name,
                             symbol: device.symbol,
-                            value: device.percent.map(Format.percent) ?? PerformanceFormat.missing
+                            value: device.percent.map(Format.batteryLevel) ?? PerformanceFormat.missing
                         )
                         .tag(SidebarItem.device(device.id))
                     }

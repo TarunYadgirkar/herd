@@ -103,6 +103,11 @@ enum Format {
         value < 10 ? String(format: "%.1f%%", value) : String(format: "%.0f%%", value)
     }
 
+    // Devices report whole percents, so a decimal would be invented, and rounding up would show 100% before the battery is full.
+    static func batteryLevel(_ value: Double) -> String {
+        "\(Int(min(max(value, 0), 100).rounded(.down)))%"
+    }
+
     // Precision follows the size of the number, not its sign: a battery draining at 52 W reads -52.5 W, not -52.46 W.
     static func watts(_ value: Double) -> String {
         abs(value) < 10 ? String(format: "%.2f W", value) : String(format: "%.1f W", value)
