@@ -17,7 +17,7 @@ struct BatteryReport: Sendable, Equatable {
     let kind: DeviceBattery.Kind
 
     static func isReport(_ request: String) -> Bool {
-        request.hasPrefix("\(method) \(path)?") || request.hasPrefix("\(method) \(path) ")
+        RemoteHTTP.isGet(request, path: path)
     }
 
     // The address the owner pastes into Shortcuts, which adds the battery level on the end.

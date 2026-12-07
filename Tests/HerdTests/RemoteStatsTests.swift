@@ -42,6 +42,13 @@ private func stats(battery: Double? = 80, cpuCelsius: Double? = 41) -> RemoteSta
         #expect(try RemoteStats.decoder.decode(RemoteStats.self, from: parsed.body) == stats())
         #expect(RemoteHTTP.parse(RemoteHTTP.response(nil))?.status == 404)
     }
+
+    @Test func routeMatcherRejectsPrefixCollisionsAndOtherMethods() {
+        #expect(RemoteHTTP.isGet("GET /stats HTTP/1.1\r\n", path: "/stats"))
+        #expect(RemoteHTTP.isGet("GET /stats?key=abc HTTP/1.1\r\n", path: "/stats"))
+        #expect(!RemoteHTTP.isGet("GET /stats2 HTTP/1.1\r\n", path: "/stats"))
+        #expect(!RemoteHTTP.isGet("POST /stats HTTP/1.1\r\n", path: "/stats"))
+    }
 }
 
 @Suite struct RemoteSummaryTests {
