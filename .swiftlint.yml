@@ -1,5 +1,6 @@
 only_rules:
   - cyclomatic_complexity
+  - custom_rules
 
 included:
   - Sources
@@ -8,3 +9,27 @@ cyclomatic_complexity:
   warning: 15
   error: 15
   ignores_case_statements: false
+
+custom_rules:
+  no_raw_system_font:
+    name: "Use Theme Font Tokens"
+    included: "Sources/Herd/UI/.*\\.swift"
+    excluded: "Sources/Herd/UI/Theme\\.swift"
+    regex: '(\.font\(\.(largeTitle|title|title2|title3|headline|subheadline|body|callout|footnote|caption|caption2)\b|Font\.(system|custom)\()'
+    message: "Use Font tokens from Sources/Herd/UI/Theme.swift instead of raw system or custom fonts."
+    severity: error
+
+  no_raw_color_literals:
+    name: "Use Theme Color Tokens"
+    included: "Sources/Herd/UI/.*\\.swift"
+    excluded: "Sources/Herd/UI/Theme\\.swift"
+    regex: '(Color\((red:|white:|hue:|\.sRGB)|NSColor\((white:|red:|srgbRed:))'
+    message: "Use Theme or Palette color tokens from Sources/Herd/UI/Theme.swift instead of raw color literals."
+    severity: error
+
+  no_force_unwrap_or_fatal:
+    name: "No Force Cast, Force Try, or fatalError"
+    included: "Sources/.*\\.swift"
+    regex: '\b(try!|as!|fatalError\()'
+    message: "Handle errors explicitly instead of using try!, as!, or fatalError()."
+    severity: error
