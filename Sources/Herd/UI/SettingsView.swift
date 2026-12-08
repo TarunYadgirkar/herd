@@ -136,8 +136,11 @@ private struct AlertSettingsPane: View {
         }
     }
 
+    // Only the status crosses back: UNNotificationSettings isn't Sendable in the macOS 15 SDK, so awaiting it fails to build on Swift 6.1.
     private func refreshNotificationStatus() async {
-        notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        notificationStatus = await withCheckedContinuation { continuation in
+            UNUserNotificationCenter.current().getNotificationSettings { continuation.resume(returning: $0.authorizationStatus) }
+        }
     }
 }
 
