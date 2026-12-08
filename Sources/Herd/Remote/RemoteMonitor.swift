@@ -101,11 +101,12 @@ extension Result where Failure == Error {
 }
 
 enum RemoteClientError: LocalizedError {
-    case timedOut, badResponse, notSharing, keyRejected
+    case timedOut, badResponse, notSharing, keyRejected, notOnTailscale
 
     var errorDescription: String? {
         switch self {
         case .timedOut: "Not reachable"
+        case .notOnTailscale: "That name isn't a Tailscale address right now"
         case .badResponse: "Unexpected reply"
         case .notSharing: "Sharing is off on that Mac"
         case .keyRejected: "That Mac didn't accept the key"
@@ -173,6 +174,10 @@ private final class ResponseReader: @unchecked Sendable {
         connection.stateUpdateHandler = { [self] state in
             switch state {
             case .ready:
+                // The request carries the key in the clear, so it only goes into the tunnel: a typed name can also resolve to a Mac on the local network.
+                guard let remote = connection.currentPath?.remoteEndpoint, RemoteNetwork.isTrusted(remote) else {
+                    return finish(.failure(RemoteClientError.notOnTailscale))
+                }
                 connection.send(content: request, completion: .contentProcessed { [self] error in
                     if let error { finish(.failure(error)) } else { receive() }
                 })
