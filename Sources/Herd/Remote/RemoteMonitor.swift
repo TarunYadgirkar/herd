@@ -138,7 +138,10 @@ enum RemoteClient {
 
     private static func request(host: String, key: String) async throws -> Data {
         guard let port = NWEndpoint.Port(rawValue: RemoteNetwork.port) else { throw RemoteClientError.badResponse }
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+        // A system proxy on this Mac would look like a trusted loopback peer and be handed the key.
+        let parameters = NWParameters.tcp
+        parameters.preferNoProxies = true
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
         let reader = ResponseReader(connection: connection, limit: maxResponseBytes)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -175,7 +178,9 @@ private final class ResponseReader: @unchecked Sendable {
             switch state {
             case .ready:
                 // The request carries the key in the clear, so it only goes into the tunnel: a typed name can also resolve to a Mac on the local network.
-                guard let remote = connection.currentPath?.remoteEndpoint, RemoteNetwork.isTrusted(remote) else {
+                // Other networks hand out 100.64.x.x addresses too, so the connection must also leave from this Mac's Tailscale address.
+                guard let path = connection.currentPath, let remote = path.remoteEndpoint,
+                      RemoteNetwork.isTrusted(remote), RemoteNetwork.isOwnAddress(path.localEndpoint) else {
                     return finish(.failure(RemoteClientError.notOnTailscale))
                 }
                 connection.send(content: request, completion: .contentProcessed { [self] error in
