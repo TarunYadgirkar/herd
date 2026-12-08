@@ -424,7 +424,7 @@ private struct GroupRow: View {
 private struct PlaceholderRow: View {
     var body: some View {
         HStack(spacing: Theme.itemSpacing) {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.cellRadius, style: .continuous)
                 .fill(Theme.track)
                 .frame(width: 16, height: 16)
             Text("Application name")

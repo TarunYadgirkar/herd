@@ -22,6 +22,10 @@
 	<string>15.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Tarun Yadgirkar. All rights reserved.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Herd connects to your other Macs and receives battery reports from your iPhone and Watch over Tailscale.</string>
 	<key>NSAccentColorName</key>
 	<string>AccentColor</string>
 	<key>NSHighResolutionCapable</key>

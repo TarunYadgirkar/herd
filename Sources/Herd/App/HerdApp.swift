@@ -121,7 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillTerminate(_ notification: Notification) {
         PauseLedger.resumeAll()
+        Self.remoteServer.configure(sharesStats: false, acceptsReports: false)
         MainActor.assumeIsolated {
+            Self.remote.stop()
             Self.store.stop()
             Self.store.saveHistory()
         }

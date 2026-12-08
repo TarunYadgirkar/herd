@@ -203,7 +203,7 @@ private struct HeatCells: View {
                     .foregroundStyle(HeatScale.textColor(for: reading.celsius, zone: zone) ?? .primary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
-                    .background((tint ?? Color.secondary).opacity(tint == nil ? 0.10 : 0.18), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .background((tint ?? Color.secondary).opacity(tint == nil ? 0.10 : 0.18), in: RoundedRectangle(cornerRadius: Theme.cellRadius, style: .continuous))
                     .help(reading.key)
                     .accessibilityLabel("\(reading.name), \(PerformanceFormat.temperature(reading.celsius))")
             }

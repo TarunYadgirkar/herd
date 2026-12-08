@@ -36,9 +36,14 @@ final class RemoteMonitor {
         loop = Task { [weak self] in
             while !Task.isCancelled, let self {
                 await self.pollAll()
-                try? await Task.sleep(for: Self.pollInterval)
+                try? await Task.sleep(for: Self.pollInterval, tolerance: .seconds(1))
             }
         }
+    }
+
+    func stop() {
+        loop?.cancel()
+        loop = nil
     }
 
     func refreshNow() {
@@ -63,6 +68,7 @@ final class RemoteMonitor {
     private func pollAll() async {
         let hosts = hosts
         for host in macs.keys where !hosts.contains(host) { macs.removeValue(forKey: host) }
+        for host in keys.keys where !hosts.contains(host) { keys.removeValue(forKey: host) }
         await withTaskGroup(of: (String, Result<RemoteStats, Error>).self) { group in
             for host in hosts {
                 guard let key = key(for: host) else {
@@ -203,6 +209,7 @@ private final class ResponseReader: @unchecked Sendable {
             return continuation
         }
         guard let pending else { return }
+        connection.stateUpdateHandler = nil
         connection.cancel()
         pending.resume(with: result)
     }

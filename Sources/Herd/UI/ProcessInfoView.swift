@@ -304,7 +304,7 @@ private struct LiveStats: View {
             VStack(alignment: .leading, spacing: Theme.itemSpacing) {
                 if live.isSuspended {
                     Image(systemName: "pause.circle.fill")
-                        .font(.title3)
+                        .font(.sectionTitle)
                         .foregroundStyle(Theme.warning)
                         .accessibilityLabel("Paused")
                 }
