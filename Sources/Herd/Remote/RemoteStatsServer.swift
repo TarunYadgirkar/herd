@@ -10,6 +10,7 @@ final class RemoteStatsServer: @unchecked Sendable {
     nonisolated private static let log = Logger(subsystem: "com.tarunyadgirkar.herd", category: "remote")
     private static let maxRequestBytes = 4096
     private static let requestTimeout: DispatchTimeInterval = .seconds(5)
+    private static let retryDelay: DispatchTimeInterval = .seconds(10)
 
     private let queue = DispatchQueue(label: "com.tarunyadgirkar.herd.remote-server")
     private let lock = NSLock()
@@ -47,9 +48,10 @@ final class RemoteStatsServer: @unchecked Sendable {
             Self.log.error("Could not listen on port \(RemoteNetwork.port): \(error.localizedDescription)")
             return nil
         }
-        listener.stateUpdateHandler = { state in
+        listener.stateUpdateHandler = { [weak self] state in
             if case let .failed(error) = state {
                 Self.log.error("Stats sharing stopped: \(error.localizedDescription)")
+                self?.retryListening()
             }
         }
         listener.newConnectionHandler = { [weak self, queue] connection in
@@ -75,6 +77,19 @@ final class RemoteStatsServer: @unchecked Sendable {
         }
         listener.start(queue: queue)
         return listener
+    }
+
+    // A busy port is reported after start and fails the listener for good, even once the port is free again
+    // (another copy of Herd that was still quitting), so sharing would stay off until it was toggled in Settings.
+    private func retryListening() {
+        queue.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                guard self.sharesStats || self.acceptsReports, case .failed = self.listener?.state else { return }
+                self.listener?.cancel()
+                self.listener = self.makeListener()
+            }
+        }
     }
 
     private func isAuthorized(_ request: String) -> Bool {
