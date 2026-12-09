@@ -58,6 +58,7 @@ enum Theme {
     static let critical = Color(Palette.brick)
 
     static let shadow = Color.black.opacity(0.15)
+    static let dockPlate = NSColor(white: 0.1, alpha: 0.92)
     static let surface = Color.primary.opacity(0.045)
     static let surfaceRaised = Color.primary.opacity(0.07)
     static let track = Color.primary.opacity(0.08)

@@ -59,7 +59,7 @@ private struct DeviceBatteryRow: View {
                     .accessibilityLabel("charging")
             }
             LevelRing(level: cell.percent / 100, color: BatteryGlyph.levelTint(percent: cell.percent, isCharging: cell.isCharging))
-            Text(Format.percent(cell.percent))
+            Text(Format.batteryLevel(cell.percent))
                 .font(.metric)
                 .frame(minWidth: Self.percentWidth, alignment: .trailing)
         }

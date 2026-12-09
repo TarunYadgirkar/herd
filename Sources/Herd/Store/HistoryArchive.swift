@@ -30,6 +30,7 @@ final class HistoryArchive {
     @ObservationIgnored private var cores = DatedRing<CorePoint>()
     @ObservationIgnored private var ledger: [String: AppUsage] = [:]
     @ObservationIgnored private var ledgerDay = LedgerDay(containing: Date())
+    @ObservationIgnored private var wholeMacWattHours = 0.0
     @ObservationIgnored private var savedRevision = 0
     @ObservationIgnored private var usageCache: (revision: Int, usage: [AppUsage])?
 
@@ -51,12 +52,12 @@ final class HistoryArchive {
         hour.add(point)
         cores.append(CorePoint(system, at: date))
         cores.drop(before: date.addingTimeInterval(-Self.rawRetention))
-        recordUsage(groups, span: UsageSpan(elapsed: elapsed, rateWindow: rateWindow), at: date)
+        recordUsage(groups, system: system, span: UsageSpan(elapsed: elapsed, rateWindow: rateWindow), at: date)
         revision += 1
     }
 
-    func recordUsage(groups: [AppGroup], elapsed: TimeInterval, rateWindow: TimeInterval, at date: Date) {
-        recordUsage(groups, span: UsageSpan(elapsed: elapsed, rateWindow: rateWindow), at: date)
+    func recordUsage(_ system: SystemSnapshot, groups: [AppGroup], elapsed: TimeInterval, rateWindow: TimeInterval, at date: Date) {
+        recordUsage(groups, system: system, span: UsageSpan(elapsed: elapsed, rateWindow: rateWindow), at: date)
         revision += 1
     }
 
@@ -88,6 +89,12 @@ final class HistoryArchive {
         let usage = ledger.values.sorted { $0.energyWattHours > $1.energyWattHours }
         usageCache = (current, usage)
         return usage
+    }
+
+    // Whole-Mac energy no process is charged for: the display, radios, camera, media engines and storage.
+    var otherHardwareWattHoursToday: Double {
+        _ = revision
+        return max(0, wholeMacWattHours - ledger.values.reduce(0) { $0 + $1.energyWattHours })
     }
 
     func save(waitUntilWritten: Bool = false) {
@@ -140,10 +147,14 @@ final class HistoryArchive {
 }
 
 extension HistoryArchive {
-    private func recordUsage(_ groups: [AppGroup], span: UsageSpan, at date: Date) {
+    private func recordUsage(_ groups: [AppGroup], system: SystemSnapshot, span: UsageSpan, at date: Date) {
         if !ledgerDay.contains(date) {
             ledger = [:]
+            wholeMacWattHours = 0
             ledgerDay = LedgerDay(containing: date)
+        }
+        if let watts = system.power?.systemWatts {
+            wholeMacWattHours += watts * span.elapsed / 3_600
         }
         for group in groups {
             ledger[group.id, default: AppUsage(group, at: date)].accumulate(group, span: span, at: date)
@@ -163,6 +174,7 @@ extension HistoryArchive {
         var hour: [SystemPoint]
         var ledgerDay: Date
         var ledger: [AppUsage]
+        var wholeMacWattHours: Double?
     }
 
     private func encodedFile() -> Data? {
@@ -171,7 +183,8 @@ extension HistoryArchive {
             minute: minute.persisted(),
             hour: hour.persisted(),
             ledgerDay: ledgerDay.start,
-            ledger: Array(ledger.values)
+            ledger: Array(ledger.values),
+            wholeMacWattHours: wholeMacWattHours
         )
         do {
             return try JSONEncoder().encode(file)
@@ -197,6 +210,7 @@ extension HistoryArchive {
                            restoring: Self.recent(file.hour, within: Self.hourRetention, of: now))
         guard ledgerDay.contains(file.ledgerDay) else { return }
         ledger = Dictionary(file.ledger.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        wholeMacWattHours = file.wholeMacWattHours ?? 0
     }
 
     private static func recent(_ points: [SystemPoint], within window: TimeInterval, of now: Date) -> [SystemPoint] {

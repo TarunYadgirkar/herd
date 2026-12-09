@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import Herd
 
-private func sample(pid: pid_t, cpu: Double, energy: Double = 0) -> ProcessSample {
+private func sample(pid: pid_t, cpu: Double, energy: Double = 0, gpu: Double = 0) -> ProcessSample {
     ProcessSample(
         id: "\(pid)", pid: pid, ppid: 1, responsiblePid: pid, uid: getuid(), name: "p\(pid)", path: "/usr/bin/p\(pid)", arguments: [],
         startTime: nil, cpuPercent: cpu, memoryBytes: 0, energyWatts: energy, diskReadBps: 0, diskWriteBps: 0,
-        netInBps: 0, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
+        netInBps: 0, netOutBps: 0, gpuPercent: gpu, threads: 1, isApproximate: false, isSuspended: false
     )
 }
 
@@ -54,5 +54,19 @@ private func sample(pid: pid_t, cpu: Double, energy: Double = 0) -> ProcessSampl
         var samples = [sample(pid: 1, cpu: 50, energy: 1.5), sample(pid: 2, cpu: 50)]
         ProcessEnergy.apportion(cpuWatts: 8, across: &samples)
         #expect(samples.map(\.energyWatts) == [1.5, 0])
+    }
+}
+
+@Suite struct GPUEnergyTests {
+    @Test func gpuPowerIsAddedByGPUTime() {
+        var samples = [sample(pid: 1, cpu: 50, energy: 1, gpu: 30), sample(pid: 2, cpu: 0, gpu: 10), sample(pid: 3, cpu: 20, energy: 0.5)]
+        ProcessEnergy.chargeGPU(gpuWatts: 4, across: &samples)
+        #expect(samples.map(\.energyWatts) == [4, 1, 0.5])
+    }
+
+    @Test func idleGPUChargesNothing() {
+        var samples = [sample(pid: 1, cpu: 50, energy: 1)]
+        ProcessEnergy.chargeGPU(gpuWatts: 2, across: &samples)
+        #expect(samples.map(\.energyWatts) == [1])
     }
 }

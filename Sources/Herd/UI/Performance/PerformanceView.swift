@@ -44,7 +44,7 @@ struct PerformanceView: View {
         case .gpu: GPUPerformanceView(context: context)
         case .network: ThroughputPerformanceView(context: context, kind: .network, usage: store.archive.appUsageToday)
         case .disk: ThroughputPerformanceView(context: context, kind: .disk, usage: store.archive.appUsageToday)
-        case .energy: EnergyPerformanceView(context: context, usage: store.archive.appUsageToday)
+        case .energy: EnergyPerformanceView(context: context, usage: store.archive.appUsageToday, otherHardware: store.archive.otherHardwareWattHoursToday)
         case .sensors: SensorsPerformanceView(context: context)
         case .battery: BatteryPerformanceView(context: context)
         }

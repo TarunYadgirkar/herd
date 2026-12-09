@@ -43,4 +43,45 @@ import Testing
         let seen = try #require(sampler.sample().first { $0.pid == busy.processIdentifier })
         #expect(seen.cpuPercent > 5)
     }
+
+    // The kernel adds a child's whole CPU time to its parent when the parent reaps it, however long it sat as a zombie.
+    @Test func cpuOfAChildReapedAfterATickAsAZombieIsNotChargedToItsParentAgain() async throws {
+        let sampler = ProcessSampler()
+        _ = sampler.sample()
+        let child = try spawnBusyChild()
+        var isReaped = false
+        defer {
+            if !isReaped {
+                kill(child, SIGKILL)
+                waitpid(child, nil, 0)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        let seen = try #require(sampler.sample().first { $0.pid == child })
+        kill(child, SIGKILL)
+        var exited = siginfo_t()
+        #expect(waitid(P_PID, id_t(child), &exited, WEXITED | WNOWAIT) == 0)
+        let zombieTick = DispatchTime.now().uptimeNanoseconds
+        #expect(sampler.sample().contains { $0.pid == child })
+        isReaped = waitpid(child, nil, 0) == child
+        let parent = try #require(sampler.sample().first { $0.pid == getpid() })
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - zombieTick) / 1_000_000_000
+        #expect(seen.cpuSeconds > 0.1)
+        #expect(parent.cpuPercent < seen.cpuSeconds / elapsed * 100)
+    }
+}
+
+// Foundation's Process reaps its child as soon as it exits, so a zombie needs a child only this test waits for.
+private func spawnBusyChild() throws -> pid_t {
+    var actions: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&actions)
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+    let path = "/usr/bin/yes"
+    let arguments: [UnsafeMutablePointer<CChar>?] = [strdup(path), nil]
+    defer { arguments.forEach { free($0) } }
+    var pid: pid_t = 0
+    let status = posix_spawn(&pid, path, &actions, nil, arguments, nil)
+    guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EAGAIN) }
+    return pid
 }

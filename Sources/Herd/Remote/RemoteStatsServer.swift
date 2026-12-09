@@ -10,6 +10,7 @@ final class RemoteStatsServer: @unchecked Sendable {
     nonisolated private static let log = Logger(subsystem: "com.tarunyadgirkar.herd", category: "remote")
     private static let maxRequestBytes = 4096
     private static let requestTimeout: DispatchTimeInterval = .seconds(5)
+    private static let retryDelay: DispatchTimeInterval = .seconds(10)
 
     private let queue = DispatchQueue(label: "com.tarunyadgirkar.herd.remote-server")
     private let lock = NSLock()
@@ -47,13 +48,14 @@ final class RemoteStatsServer: @unchecked Sendable {
             Self.log.error("Could not listen on port \(RemoteNetwork.port): \(error.localizedDescription)")
             return nil
         }
-        listener.stateUpdateHandler = { state in
+        listener.stateUpdateHandler = { [weak self] state in
             if case let .failed(error) = state {
                 Self.log.error("Stats sharing stopped: \(error.localizedDescription)")
+                self?.retryListening()
             }
         }
         listener.newConnectionHandler = { [weak self, queue] connection in
-            guard RemoteNetwork.isTrusted(connection.endpoint) else {
+            guard let server = self, RemoteNetwork.isTrusted(connection.endpoint) else {
                 connection.cancel()
                 return
             }
@@ -62,19 +64,32 @@ final class RemoteStatsServer: @unchecked Sendable {
             connection.receive(minimumIncompleteLength: 1, maximumLength: Self.maxRequestBytes) { data, _, _, _ in
                 let request = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 // Other networks hand out 100.64.x.x addresses too, so the request must also have arrived on this Mac's Tailscale address.
-                let isAuthorized = self?.isAuthorized(request) ?? false
+                let isAuthorized = server.isAuthorized(request)
                 guard isAuthorized, RemoteNetwork.isOwnAddress(connection.currentPath?.localEndpoint), !RemoteHTTP.isFromBrowser(request) else {
                     connection.cancel()
                     return
                 }
-                Task { [weak self] in
-                    let response = await self?.response(to: request) ?? RemoteHTTP.response(nil)
+                Task {
+                    let response = await server.response(to: request)
                     connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
                 }
             }
         }
         listener.start(queue: queue)
         return listener
+    }
+
+    // A busy port is reported after start and fails the listener for good, even once the port is free again
+    // (another copy of Herd that was still quitting), so sharing would stay off until it was toggled in Settings.
+    private func retryListening() {
+        queue.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                guard self.sharesStats || self.acceptsReports, case .failed = self.listener?.state else { return }
+                self.listener?.cancel()
+                self.listener = self.makeListener()
+            }
+        }
     }
 
     private func isAuthorized(_ request: String) -> Bool {
@@ -92,13 +107,17 @@ final class RemoteStatsServer: @unchecked Sendable {
             }
             return RemoteHTTP.response(status: "200 OK", message: "Saved \(report.name) at \(Int(report.percent))%.")
         }
-        let isStatsRequest = request.hasPrefix("GET \(RemoteNetwork.path) ") || request.hasPrefix("GET \(RemoteNetwork.path)?")
+        let isStatsRequest = RemoteHTTP.isGet(request, path: RemoteNetwork.path)
         guard sharesStats, isStatsRequest else { return RemoteHTTP.response(nil) }
         return RemoteHTTP.response(await provider().flatMap { try? RemoteStats.encoder.encode($0) })
     }
 }
 
 enum RemoteHTTP {
+    static func isGet(_ request: String, path: String) -> Bool {
+        request.hasPrefix("GET \(path) ") || request.hasPrefix("GET \(path)?")
+    }
+
     static func response(_ body: Data?) -> Data {
         let status = body == nil ? "404 Not Found" : "200 OK"
         let payload = body ?? Data()

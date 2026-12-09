@@ -10,7 +10,7 @@ enum MetricColumn: String, CaseIterable, Identifiable, Sendable {
         case .cpu: "CPU"
         case .memory: "Memory"
         case .impact: "Energy Impact"
-        case .energy: "CPU Power"
+        case .energy: "Power"
         case .gpu: "GPU"
         case .network: "Network"
         case .disk: "Disk"
@@ -101,6 +101,11 @@ enum Format {
 
     static func percent(_ value: Double) -> String {
         value < 10 ? String(format: "%.1f%%", value) : String(format: "%.0f%%", value)
+    }
+
+    // Devices report whole percents, so a decimal would be invented, and rounding up would show 100% before the battery is full.
+    static func batteryLevel(_ value: Double) -> String {
+        "\(Int(min(max(value, 0), 100).rounded(.down)))%"
     }
 
     // Precision follows the size of the number, not its sign: a battery draining at 52 W reads -52.5 W, not -52.46 W.

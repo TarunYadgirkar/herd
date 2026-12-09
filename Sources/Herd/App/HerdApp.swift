@@ -78,6 +78,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return RemoteStats(system: system, name: RemoteStats.computerName, disk: RemoteStats.startupDisk())
     }
 
+    @MainActor static let mcpTools = MCPTools(store: store, remote: remote)
+    static let mcpServer = MCPSocketServer { request, caller in await mcpTools.respond(to: request, caller: caller) }
+
     // Sampling has to start even when no window opens at launch, because the menu bar label needs live numbers.
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
@@ -91,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             sharesStats: UserDefaults.standard.bool(forKey: RemoteMonitor.shareKey),
             acceptsReports: UserDefaults.standard.bool(forKey: ReportedBatteries.enabledKey)
         )
+        Self.mcpServer.configure(isEnabled: MCPSettings.isEnabled)
         Task.detached { await RootHelper.shared.reregisterIfResigned() }
     }
 
@@ -121,7 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillTerminate(_ notification: Notification) {
         PauseLedger.resumeAll()
+        Self.remoteServer.configure(sharesStats: false, acceptsReports: false)
+        Self.mcpServer.configure(isEnabled: false)
         MainActor.assumeIsolated {
+            Self.remote.stop()
             Self.store.stop()
             Self.store.saveHistory()
         }

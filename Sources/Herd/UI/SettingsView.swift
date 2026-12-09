@@ -9,6 +9,7 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
             Tab("Alerts", systemImage: "bell.badge") { AlertSettingsPane() }
             Tab("Other devices", systemImage: "laptopcomputer.and.iphone") { RemoteSettings() }
+            Tab("Assistants", systemImage: "sparkles") { AssistantSettings() }
         }
         .formStyle(.grouped)
         .frame(width: Self.width)
@@ -16,7 +17,7 @@ struct SettingsView: View {
     }
 }
 
-private struct SettingsFooter: View {
+struct SettingsFooter: View {
     let text: String
 
     init(_ text: String) { self.text = text }
@@ -136,8 +137,11 @@ private struct AlertSettingsPane: View {
         }
     }
 
+    // Only the status crosses back: UNNotificationSettings isn't Sendable in the macOS 15 SDK, so awaiting it fails to build on Swift 6.1.
     private func refreshNotificationStatus() async {
-        notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        notificationStatus = await withCheckedContinuation { continuation in
+            UNUserNotificationCenter.current().getNotificationSettings { continuation.resume(returning: $0.authorizationStatus) }
+        }
     }
 }
 

@@ -70,6 +70,18 @@ private func makeProject(_ root: URL, marker: String) throws {
         #expect(abs(usage.energyWattHours - 2.0 * 30 / 3_600) < 0.000_001)
         #expect(abs(usage.networkBytes - 6_000) < 0.001)
     }
+
+    @MainActor @Test func wholeMacEnergyNoAppAccountsForIsReportedApart() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "herd-archive-\(UUID().uuidString)")
+        let archive = HistoryArchive(directory: directory)
+        let grouper = AppGrouper(projects: ProjectResolver(home: "/nonexistent"))
+        let groups = grouper.group([sample(pid: 41, name: "tool", path: "/Users/x/bin/tool", arguments: ["tool"], cwd: nil)], regularAppPids: [])
+        var system = SystemSnapshot()
+        system.power = PowerReading(cpuWatts: 2, systemWatts: 20)
+        archive.record(system, groups: groups, elapsed: 3_600, rateWindow: 6, at: Date())
+        let appEnergy = archive.appUsageToday.reduce(0) { $0 + $1.energyWattHours }
+        #expect(abs(archive.otherHardwareWattHoursToday - (20 - appEnergy)) < 0.000_001)
+    }
 }
 
 @Suite(.serialized) struct PauseRecoveryTests {

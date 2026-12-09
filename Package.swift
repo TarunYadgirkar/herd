@@ -9,9 +9,18 @@ let package = Package(
             name: "HerdHelperKit",
             path: "Sources/HerdHelperKit"
         ),
+        .target(
+            name: "HerdMCPKit",
+            path: "Sources/HerdMCPKit"
+        ),
+        .executableTarget(
+            name: "herd-mcp",
+            dependencies: ["HerdMCPKit"],
+            path: "Sources/HerdMCP"
+        ),
         .executableTarget(
             name: "Herd",
-            dependencies: ["HerdHelperKit"],
+            dependencies: ["HerdHelperKit", "HerdMCPKit"],
             path: "Sources/Herd",
             linkerSettings: [.linkedFramework("IOKit")]
         ),
@@ -22,7 +31,7 @@ let package = Package(
         ),
         .testTarget(
             name: "HerdTests",
-            dependencies: ["Herd", "HerdHelperKit"],
+            dependencies: ["Herd", "HerdHelperKit", "HerdMCPKit", "herd-mcp"],
             path: "Tests/HerdTests"
         ),
     ]

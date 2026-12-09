@@ -161,7 +161,7 @@ struct ChartCallout: View {
             }
         }
         .padding(Theme.itemSpacing)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous))
         .shadow(color: Theme.shadow, radius: 6, y: 2)
     }
 }

@@ -46,7 +46,7 @@ final class DockTileGraph {
         let size = NSSize(width: Self.tileSize, height: Self.tileSize)
         return NSImage(size: size, flipped: false) { rect in
             let plate = rect.insetBy(dx: Self.inset, dy: Self.inset)
-            NSColor(white: 0.1, alpha: 0.92).setFill()
+            Theme.dockPlate.setFill()
             NSBezierPath(roundedRect: plate, xRadius: Self.corner, yRadius: Self.corner).fill()
             self.drawBars(in: plate.insetBy(dx: 10, dy: 12))
             return true

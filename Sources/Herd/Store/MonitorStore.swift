@@ -138,6 +138,12 @@ final class MonitorStore {
         return nil
     }
 
+    // What assistants read over MCP: the newest frame, which keeps updating while no window is open.
+    var mcpSnapshot: MCPSnapshot? {
+        guard let latestFrame else { return nil }
+        return MCPSnapshot(system: latestFrame.system, groups: latestFrame.groups, ledger: projectTracker.ledger, processCount: latestFrame.processCount)
+    }
+
     func group(id: String?) -> AppGroup? {
         guard let id else { return nil }
         return groups.first { $0.id == id }
@@ -236,7 +242,7 @@ final class MonitorStore {
                 saveHistoryIfDue(at: frame.date)
                 alerts.evaluate(frame, maxGap: max(interval.rawValue * Self.gapIntervals, Self.alertGapFloor))
             } else {
-                archive.recordUsage(groups: frame.groups, elapsed: elapsed, rateWindow: rateWindow, at: frame.date)
+                archive.recordUsage(frame.system, groups: frame.groups, elapsed: elapsed, rateWindow: rateWindow, at: frame.date)
             }
         }
         latestFrame = frame
