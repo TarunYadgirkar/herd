@@ -3,7 +3,7 @@ import SwiftUI
 
 struct AssistantSettings: View {
     @AppStorage(MCPSettings.enabledKey) private var isEnabled = true
-    @AppStorage(MCPSettings.actionsKey) private var allowsActions = true
+    @AppStorage(MCPSettings.actionsKey) private var allowsActions = false
 
     @State private var states: [Assistant: AssistantState] = [:]
     @State private var failure: String?

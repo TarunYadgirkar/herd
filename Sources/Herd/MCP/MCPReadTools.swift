@@ -18,8 +18,15 @@ enum MCPFormat {
     private static let megabyte = 1_048_576.0
     private static let gigabyte = 1_073_741_824.0
     private static let maxCommandLength = 300
-    private static let secretWords = ["token", "secret", "password", "passwd", "apikey", "api-key", "api_key", "auth", "credential", "bearer"]
+    private static let secretWords = ["token", "secret", "password", "passwd", "key", "auth", "credential", "bearer", "cookie", "session"]
+    private static let headerFlags: Set<String> = ["-H", "--header", "-u", "--user"]
     private static let redacted = "[hidden]"
+    // What a name-based check can't see: logins inside URLs, well-known token shapes, and auth headers.
+    nonisolated(unsafe) private static let secretShapes: [(pattern: Regex<Substring>, replacement: String)] = [
+        (/:\/\/[^\/@\s:]+:[^\/@\s]+@/, "://\(redacted)@"),
+        (/\b(?:sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA|eyJ)[A-Za-z0-9_\-.]{8,}/, redacted),
+        (/(?i)\b(?:authorization|cookie|x-api-key)\s*[:=]\s*\S.*/, redacted),
+    ]
 
     static func round(_ value: Double, places: Int = 1) -> JSONValue {
         guard value.isFinite else { return .null }
@@ -43,13 +50,21 @@ enum MCPFormat {
                 hidesNext = false
                 return redacted
             }
-            guard isSecretName(argument) else { return argument }
+            if headerFlags.contains(argument) {
+                hidesNext = true
+                return argument
+            }
+            guard isSecretName(argument) else { return scrub(argument) }
             if let equals = argument.firstIndex(of: "=") { return argument[...equals] + redacted }
             if argument.hasPrefix("-") { hidesNext = true }
             return argument
         }
         let joined = words.joined(separator: " ")
         return joined.count > maxCommandLength ? joined.prefix(maxCommandLength) + "…" : joined
+    }
+
+    private static func scrub(_ argument: String) -> String {
+        secretShapes.reduce(argument) { text, shape in text.replacing(shape.pattern, with: shape.replacement) }
     }
 
     private static func isSecretName(_ argument: String) -> Bool {
@@ -294,7 +309,8 @@ enum MCPReadTools {
         if let pid, sample.pid != pid { return false }
         if let port, !sample.listeningPorts.contains(port) { return false }
         guard let query, !query.isEmpty else { return true }
-        let haystack = [sample.name, member.title, sample.arguments.joined(separator: " "), sample.workingDirectory ?? ""]
+        // Searching the hidden text as well would let a caller guess a secret one character at a time.
+        let haystack = [sample.name, member.title, MCPFormat.command(sample.arguments), sample.workingDirectory ?? ""]
         return haystack.contains { $0.lowercased().contains(query) }
     }
 }

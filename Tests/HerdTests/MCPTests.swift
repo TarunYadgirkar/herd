@@ -68,6 +68,17 @@ private let server = group("vite", [proc(200, arguments: ["node", "vite", "--por
         #expect(MCPFormat.command(["env", "GITHUB_TOKEN=ghp_abc", "PORT=3000"]) == "env GITHUB_TOKEN=[hidden] PORT=3000")
         #expect(MCPFormat.command(["curl", "--password=hunter2"]) == "curl --password=[hidden]")
         #expect(MCPFormat.command(["cat", "tokens.txt"]) == "cat tokens.txt")
+        #expect(MCPFormat.command(["curl", "-H", "Authorization: Bearer abc123", "https://x.dev"]) == "curl -H [hidden] https://x.dev")
+        #expect(MCPFormat.command(["psql", "postgres://admin:hunter2@db.internal/app"]) == "psql postgres://[hidden]@db.internal/app")
+        #expect(MCPFormat.command(["run", "sk-abcdefgh12345678"]) == "run [hidden]")
+        #expect(MCPFormat.command(["env", "AWS_SECRET_ACCESS_KEY=abc", "aws", "--access-key", "AKIA1234"]) == "env AWS_SECRET_ACCESS_KEY=[hidden] aws --access-key [hidden]")
+    }
+
+    @Test func searchingCannotProbeHiddenSecrets() throws {
+        let secretive = group("worker", [proc(400, arguments: ["node", "worker.js", "--api-key", "sk-live-9f8e7d6c5b4a"])])
+        let state = snapshot([secretive])
+        #expect(try MCPReadTools.findProcesses(state, arguments: ["query": "sk-live"])["matches"] == 0)
+        #expect(try MCPReadTools.findProcesses(state, arguments: ["query": "worker.js"])["matches"] == 1)
     }
 
     @Test func aVagueNameNeverPicksAnApp() throws {
@@ -129,11 +140,29 @@ private let server = group("vite", [proc(200, arguments: ["node", "vite", "--por
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["60"]
         try sleeper.run()
-        let state = snapshot([group("sleep", [proc(sleeper.processIdentifier, name: "sleep", start: nil)])])
+        let started = try #require(KernelProcessList.process(sleeper.processIdentifier)).startTime
+        let state = snapshot([group("sleep", [proc(sleeper.processIdentifier, name: "sleep", start: started)])])
         let result = try MCPActionTools.stopProcess(arguments: ["pid": .number(Double(sleeper.processIdentifier))], snapshot: state)
         sleeper.waitUntilExit()
         #expect(result["done"] == true)
         #expect(sleeper.terminationReason == .uncaughtSignal)
+    }
+
+    @Test func neverActsOnHerdOrOnTheAppRunningTheAssistant() {
+        let herd = group("Herd", bundle: "/Applications/Herd.app", [proc(7, name: "Herd"), proc(8, name: "herd-mcp")])
+        let terminal = group("Terminal", bundle: "/Applications/Terminal.app", [proc(50, name: "Terminal"), proc(60, name: "zsh")])
+        let state = snapshot([herd, terminal, chrome])
+        #expect(throws: MCPToolError.self) { try MCPActionTools.checkTarget(herd, action: .forceQuit, snapshot: state, caller: nil, selfPid: 7) }
+        // proc() gives every process parent 50, so a caller at pid 60 runs inside Terminal.
+        #expect(MCPActionTools.ancestors(of: 60, in: state) == [60, 50])
+        #expect(throws: MCPToolError.self) { try MCPActionTools.checkTarget(terminal, action: .suspend, snapshot: state, caller: 60, selfPid: 7) }
+        #expect(throws: Never.self) { try MCPActionTools.checkTarget(terminal, action: .quit, snapshot: state, caller: 60, selfPid: 7) }
+        #expect(throws: Never.self) { try MCPActionTools.checkTarget(chrome, action: .suspend, snapshot: state, caller: 60, selfPid: 7) }
+    }
+
+    @Test func aProcessWithNoStartTimeIsLeftAlone() {
+        let state = snapshot([group("mystery", [proc(4242, name: "mystery", start: nil)])])
+        #expect(throws: MCPToolError.self) { try MCPActionTools.stopProcess(arguments: ["pid": 4242], snapshot: state) }
     }
 
     @Test func aReusedPidIsNotStopped() throws {
@@ -176,18 +205,50 @@ private let server = group("vite", [proc(200, arguments: ["node", "vite", "--por
         }
     }
 
-    @Test func editsOnlyHerdsTableInCodexConfig() {
+    @Test func editsOnlyHerdsTableInCodexConfig() throws {
         let existing = "model = \"gpt\"\n\n[mcp_servers.other]\ncommand = \"x\"\n"
-        let added = AssistantConnector.codexConfig(existing, command: command)
+        let added = try AssistantConnector.codexConfig(existing, command: command)
         #expect(added == existing + "\n[mcp_servers.herd]\ncommand = \"\(command)\"\n")
         #expect(AssistantConnector.codexCommand(in: added) == command)
         #expect(AssistantConnector.codexCommand(in: existing) == nil)
 
-        let moved = AssistantConnector.codexConfig(added + "\n[mcp_servers.herd.env]\nA = \"1\"\n\n[profiles.x]\nb = 2\n", command: "/new/herd-mcp")
+        let custom = added + "startup_timeout_sec = 30\n\n[mcp_servers.herd.env]\nA = \"1\"\n\n[profiles.x]\nb = 2\n"
+        let moved = try AssistantConnector.codexConfig(custom, command: "/new/herd-mcp")
         #expect(AssistantConnector.codexCommand(in: moved) == "/new/herd-mcp")
-        #expect(moved.contains("[profiles.x]\nb = 2"))
-        #expect(!moved.contains("A = \"1\""))
-        #expect(AssistantConnector.codexConfig(added, command: nil) == existing)
+        #expect(moved == custom.replacingOccurrences(of: command, with: "/new/herd-mcp"))
+        let removed = try AssistantConnector.codexConfig(custom, command: nil)
+        #expect(removed == existing + "\n[profiles.x]\nb = 2\n")
+        #expect(try AssistantConnector.codexConfig(added, command: nil) == existing)
+    }
+
+    @Test func readsCodexTablesHoweverTheyAreSpelled() throws {
+        let quoted = "[ mcp_servers.\"herd\" ] # mine\nargs = []\ncommand = \"/old/herd-mcp\" # moved\n"
+        #expect(AssistantConnector.codexCommand(in: quoted) == "/old/herd-mcp")
+        let updated = try AssistantConnector.codexConfig(quoted, command: command)
+        #expect(updated == "[ mcp_servers.\"herd\" ] # mine\nargs = []\ncommand = \"\(command)\"\n")
+        #expect(try AssistantConnector.codexConfig("[mcp_servers.herd]\nargs = []\n", command: command) == "[mcp_servers.herd]\ncommand = \"\(command)\"\nargs = []\n")
+        #expect(throws: AssistantError.unusualCodexConfig) {
+            try AssistantConnector.codexConfig("mcp_servers.herd.command = \"x\"\n", command: command)
+        }
+        #expect(throws: AssistantError.missingTool) { try AssistantConnector.codexConfig("", command: "/bad\npath") }
+    }
+
+    @Test func writesThroughSymlinksAndKeepsPrivateFilesPrivate() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "herd-connector-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let files = FileManager.default
+        try files.createDirectory(at: home.appending(path: "dotfiles"), withIntermediateDirectories: true)
+        try files.createDirectory(at: home.appending(path: ".cursor"), withIntermediateDirectories: true)
+        let real = home.appending(path: "dotfiles/mcp.json")
+        try Data("{}".utf8).write(to: real)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: real.path)
+        try files.createSymbolicLink(at: home.appending(path: ".cursor/mcp.json"), withDestinationURL: real)
+
+        try AssistantConnector(home: home, command: command).connect(.cursor)
+
+        #expect(AssistantConnector.jsonCommand(in: try Data(contentsOf: real)) == command)
+        #expect(try files.attributesOfItem(atPath: home.appending(path: ".cursor/mcp.json").path)[.type] as? FileAttributeType == .typeSymbolicLink)
+        #expect(try files.attributesOfItem(atPath: real.path)[.posixPermissions] as? Int == 0o600)
     }
 
     @Test func reportsWhereEachAssistantStands() throws {
@@ -220,7 +281,7 @@ private final class BundleMarker {}
         let path = "\(folder)/s.sock"
         defer { try? FileManager.default.removeItem(atPath: folder) }
         let state = snapshot([chrome, server])
-        let socketServer = MCPSocketServer(path: path) { request in
+        let socketServer = MCPSocketServer(path: path) { request, _ in
             guard request.tool == "find_processes", let result = try? MCPReadTools.findProcesses(state, arguments: request.arguments),
                   let line = JSONLine.encode(result) else { return ToolResponse(text: "nope", isError: true) }
             return ToolResponse(text: String(decoding: line, as: UTF8.self))

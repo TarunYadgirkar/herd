@@ -7,7 +7,9 @@ enum MCPSettings {
     static let actionsKey = "mcpAllowsActions"
 
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
-    static var allowsActions: Bool { UserDefaults.standard.object(forKey: actionsKey) as? Bool ?? true }
+    // Process names and command lines reach the assistant as text anyone on the Mac can write,
+    // so stopping things stays off until the user turns it on.
+    static var allowsActions: Bool { UserDefaults.standard.bool(forKey: actionsKey) }
 }
 
 enum MCPActionTools {
@@ -18,10 +20,33 @@ enum MCPActionTools {
     }
 
     @MainActor
-    static func act(_ action: ProcessAction, arguments: JSONValue, snapshot: MCPSnapshot) throws -> JSONValue {
+    static func act(_ action: ProcessAction, arguments: JSONValue, snapshot: MCPSnapshot, caller: pid_t? = nil) throws -> JSONValue {
         let group = try MCPReadTools.resolveApp(arguments, in: snapshot.groups)
+        try checkTarget(group, action: action, snapshot: snapshot, caller: caller)
         guard ProcessActions.canAct(on: group, action: action) else { throw MCPToolError(ActionController.refusal(action, group)) }
         return try finish(ProcessActions.perform(action, on: group), action, name: group.name)
+    }
+
+    // Quitting an app goes through AppKit rather than a signal, which skips the per-process checks, so they are made here.
+    static func checkTarget(_ group: AppGroup, action: ProcessAction, snapshot: MCPSnapshot, caller: pid_t?, selfPid: pid_t = getpid()) throws {
+        let pids = Set(group.pids)
+        guard !pids.contains(selfPid) else { throw MCPToolError("Herd won't \(action.title.lowercased()) itself.") }
+        if let main = group.processes.first(where: { $0.sample.pid == group.mainPid })?.sample, ProcessActions.isProtected(main, for: action) {
+            throw MCPToolError("\(group.name) keeps macOS running, so Herd won't \(action.title.lowercased()) it.")
+        }
+        // A paused assistant could never ask for the resume.
+        if action == .suspend, let caller, !pids.isDisjoint(with: ancestors(of: caller, in: snapshot)) {
+            throw MCPToolError("\(group.name) is running this assistant, so pausing it would leave nothing to resume it.")
+        }
+    }
+
+    static func ancestors(of pid: pid_t, in snapshot: MCPSnapshot) -> Set<pid_t> {
+        var parents: [pid_t: pid_t] = [:]
+        for member in snapshot.groups.lazy.flatMap(\.processes) { parents[member.sample.pid] = member.sample.ppid }
+        var chain: Set<pid_t> = []
+        var current = pid
+        while current > 1, chain.insert(current).inserted, let parent = parents[current] { current = parent }
+        return chain
     }
 
     static func quitAction(_ arguments: JSONValue) -> ProcessAction {
@@ -34,6 +59,8 @@ enum MCPActionTools {
             throw MCPToolError("No running process has pid \(pid). It may have already exited.")
         }
         let action = quitAction(arguments)
+        // Without a start time there is no telling this pid from a newer process that was handed the same number.
+        guard sample.startTime != nil else { throw MCPToolError("Herd can't confirm \(sample.name) (\(pid)) is still the same process, so it left it alone.") }
         guard !ProcessActions.isProtected(sample, for: action) else {
             throw MCPToolError("\(sample.name) keeps macOS running, so Herd won't \(action.title.lowercased()) it.")
         }
@@ -68,7 +95,9 @@ final class MCPTools {
         self.remote = remote
     }
 
-    func respond(to request: ToolRequest) async -> ToolResponse {
+    func respond(to request: ToolRequest, caller: pid_t? = nil) async -> ToolResponse {
+        // A connection opened before the user turned assistants off stays open, so the setting is checked on every call.
+        guard MCPSettings.isEnabled else { return ToolResponse(text: "Assistants are turned off in Herd's Settings.", isError: true) }
         guard let tool = MCPToolCatalog.tool(named: request.tool) else { return ToolResponse(text: "Herd has no tool named \(request.tool).", isError: true) }
         if tool.effect != .read {
             guard MCPSettings.allowsActions else { return ToolResponse(text: Self.actionsOff, isError: true) }
@@ -76,7 +105,7 @@ final class MCPTools {
         }
         guard let snapshot = await snapshot() else { return ToolResponse(text: "Herd is still taking its first reading. Try again in a moment.", isError: true) }
         do {
-            let result = try run(tool.name, arguments: request.arguments, snapshot: snapshot)
+            let result = try run(tool.name, arguments: request.arguments, snapshot: snapshot, caller: caller)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             return ToolResponse(text: String(decoding: try encoder.encode(result), as: UTF8.self))
@@ -96,40 +125,40 @@ final class MCPTools {
         return store.mcpSnapshot
     }
 
-    private typealias Handler = (MCPTools, JSONValue, MCPSnapshot) throws -> JSONValue
+    private typealias Handler = (MCPTools, JSONValue, MCPSnapshot, pid_t?) throws -> JSONValue
 
     private static let handlers: [String: Handler] = [
-        "system_overview": { _, _, snapshot in MCPReadTools.systemOverview(snapshot, disk: RemoteStats.startupDisk()) },
-        "battery_status": { _, _, snapshot in MCPReadTools.batteryStatus(snapshot) },
-        "top_apps": { _, arguments, snapshot in try MCPReadTools.topApps(snapshot, arguments: arguments) },
-        "get_app": { _, arguments, snapshot in try MCPReadTools.appDetails(snapshot, arguments: arguments) },
-        "find_processes": { _, arguments, snapshot in try MCPReadTools.findProcesses(snapshot, arguments: arguments) },
-        "dev_projects": { _, _, snapshot in MCPReportTools.devProjects(snapshot) },
-        "energy_today": { tools, arguments, _ in
+        "system_overview": { _, _, snapshot, _ in MCPReadTools.systemOverview(snapshot, disk: RemoteStats.startupDisk()) },
+        "battery_status": { _, _, snapshot, _ in MCPReadTools.batteryStatus(snapshot) },
+        "top_apps": { _, arguments, snapshot, _ in try MCPReadTools.topApps(snapshot, arguments: arguments) },
+        "get_app": { _, arguments, snapshot, _ in try MCPReadTools.appDetails(snapshot, arguments: arguments) },
+        "find_processes": { _, arguments, snapshot, _ in try MCPReadTools.findProcesses(snapshot, arguments: arguments) },
+        "dev_projects": { _, _, snapshot, _ in MCPReportTools.devProjects(snapshot) },
+        "energy_today": { tools, arguments, _, _ in
             MCPReportTools.energyToday(
                 usage: tools.store.archive.appUsageToday,
                 otherHardwareWattHours: tools.store.archive.otherHardwareWattHoursToday,
                 limit: MCPReadTools.limit(arguments)
             )
         },
-        "history": { tools, arguments, _ in
+        "history": { tools, arguments, _, _ in
             let range = try MCPReportTools.range(arguments)
             return MCPReportTools.history(points: tools.store.archive.points(in: range), range: range)
         },
-        "other_macs": { tools, _, _ in MCPReportTools.otherMacs(hosts: tools.remote.hosts, macs: tools.remote.macs) },
-        "quit_app": { _, arguments, snapshot in
-            try MCPActionTools.act(MCPActionTools.quitAction(arguments), arguments: arguments, snapshot: snapshot)
+        "other_macs": { tools, _, _, _ in MCPReportTools.otherMacs(hosts: tools.remote.hosts, macs: tools.remote.macs) },
+        "quit_app": { _, arguments, snapshot, caller in
+            try MCPActionTools.act(MCPActionTools.quitAction(arguments), arguments: arguments, snapshot: snapshot, caller: caller)
         },
-        "pause_app": { _, arguments, snapshot in try MCPActionTools.act(.suspend, arguments: arguments, snapshot: snapshot) },
-        "resume_app": { _, arguments, snapshot in try MCPActionTools.act(.resume, arguments: arguments, snapshot: snapshot) },
-        "stop_process": { _, arguments, snapshot in try MCPActionTools.stopProcess(arguments: arguments, snapshot: snapshot) },
-        "stop_leftovers": { _, _, snapshot in try MCPActionTools.stopLeftovers(snapshot: snapshot) },
+        "pause_app": { _, arguments, snapshot, caller in try MCPActionTools.act(.suspend, arguments: arguments, snapshot: snapshot, caller: caller) },
+        "resume_app": { _, arguments, snapshot, caller in try MCPActionTools.act(.resume, arguments: arguments, snapshot: snapshot, caller: caller) },
+        "stop_process": { _, arguments, snapshot, _ in try MCPActionTools.stopProcess(arguments: arguments, snapshot: snapshot) },
+        "stop_leftovers": { _, _, snapshot, _ in try MCPActionTools.stopLeftovers(snapshot: snapshot) },
     ]
 
     static var handledTools: Set<String> { Set(handlers.keys) }
 
-    private func run(_ name: String, arguments: JSONValue, snapshot: MCPSnapshot) throws -> JSONValue {
+    private func run(_ name: String, arguments: JSONValue, snapshot: MCPSnapshot, caller: pid_t?) throws -> JSONValue {
         guard let handler = Self.handlers[name] else { throw MCPToolError("Herd has no tool named \(name).") }
-        return try handler(self, arguments, snapshot)
+        return try handler(self, arguments, snapshot, caller)
     }
 }

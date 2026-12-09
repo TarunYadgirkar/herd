@@ -6,11 +6,13 @@ import os
 // Answers tool calls from herd-mcp on a Unix socket in Herd's own folder. Nothing listens on the network:
 // the folder and socket are closed to other users, and a caller running as anyone else is hung up on.
 final class MCPSocketServer: @unchecked Sendable {
-    typealias Handler = @Sendable (ToolRequest) async -> ToolResponse
+    typealias Handler = @Sendable (ToolRequest, pid_t?) async -> ToolResponse
 
     private static let log = Logger(subsystem: "com.tarunyadgirkar.herd", category: "mcp")
     private static let backlog: Int32 = 8
-    private static let maxConnections = 16
+    private static let maxConnections = 32
+    private static let sendTimeoutSeconds = 10
+    private static let busyRetryDelay: useconds_t = 100_000
     private static let folderPermissions: mode_t = 0o700
     private static let socketPermissions: mode_t = 0o600
 
@@ -64,28 +66,43 @@ final class MCPSocketServer: @unchecked Sendable {
             close(fd)
             return nil
         }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         let path = path
+        let inode = Self.inode(path)
         source.setEventHandler { [weak self] in self?.acceptPending(on: fd) }
+        // Cancelling is asynchronous, so by now the path may belong to a newer listener, or to another copy of Herd.
         source.setCancelHandler {
             close(fd)
-            unlink(path)
+            if inode != nil, Self.inode(path) == inode { unlink(path) }
         }
         source.resume()
         return source
     }
 
+    private static func inode(_ path: String) -> ino_t? {
+        var info = stat()
+        return lstat(path, &info) == 0 ? info.st_ino : nil
+    }
+
     private func acceptPending(on listener: Int32) {
         while true {
             let fd = accept(listener, nil, nil)
-            guard fd >= 0 else { return }
-            guard isOwnUser(fd), reserveConnection() else {
+            guard fd >= 0 else {
+                // Out of descriptors: the source would fire again at once, so wait for some to free up.
+                if errno == EMFILE || errno == ENFILE { usleep(Self.busyRetryDelay) }
+                return
+            }
+            guard MCPSocket.isOwnUser(fd), reserveConnection() else {
                 close(fd)
                 continue
             }
             var on: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
+            var timeout = timeval(tv_sec: Self.sendTimeoutSeconds, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
             // herd-mcp keeps its connection open for a whole assistant session and is idle for most of it,
             // so each one waits on its own thread rather than holding a shared worker.
             Thread.detachNewThread { [weak self] in
@@ -94,12 +111,6 @@ final class MCPSocketServer: @unchecked Sendable {
                 self?.releaseConnection()
             }
         }
-    }
-
-    private func isOwnUser(_ fd: Int32) -> Bool {
-        var uid: uid_t = 0
-        var gid: gid_t = 0
-        return getpeereid(fd, &uid, &gid) == 0 && uid == getuid()
     }
 
     private func reserveConnection() -> Bool {
@@ -116,13 +127,14 @@ final class MCPSocketServer: @unchecked Sendable {
 
     private func serve(_ fd: Int32) {
         var reader = LineReader(fd: fd)
+        let caller = MCPSocket.peerPid(fd)
         while let line = reader.next() {
             guard let request = try? JSONDecoder().decode(ToolRequest.self, from: line) else { return }
             let reply = Reply()
             let done = DispatchSemaphore(value: 0)
             let handler = handler
             Task {
-                reply.value = await handler(request)
+                reply.value = await handler(request, caller)
                 done.signal()
             }
             done.wait()

@@ -20,9 +20,12 @@ struct AppConnection {
             if MCPSocket.writeAll(line, to: fd), let reply = reader?.next(), let response = try? JSONDecoder().decode(ToolResponse.self, from: reply) {
                 return response
             }
+            // Herd may still be working on a call that timed out, and sending it again could quit something twice.
+            let timedOut = reader?.timedOut == true
             disconnect()
+            if timedOut { return ToolResponse(text: "Herd took too long to answer. Check whether the call went through before trying again.", isError: true) }
         }
-        return ToolResponse(text: "Herd isn't running and couldn't be opened. Open Herd, then try again.", isError: true)
+        return ToolResponse(text: "Herd isn't answering. Open Herd and check that assistants are allowed in Settings under Assistants.", isError: true)
     }
 
     private mutating func connect() -> Bool {
@@ -46,7 +49,8 @@ struct AppConnection {
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(descriptor, $0, size) }
         }
-        guard result == 0 else {
+        // Anyone else answering on this path would be feeding the assistant text Herd never wrote.
+        guard result == 0, MCPSocket.isOwnUser(descriptor) else {
             close(descriptor)
             return false
         }

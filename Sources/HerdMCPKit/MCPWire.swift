@@ -46,6 +46,19 @@ public enum MCPSocket {
         return address
     }
 
+    public static func isOwnUser(_ fd: Int32) -> Bool {
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+        return getpeereid(fd, &uid, &gid) == 0 && uid == getuid()
+    }
+
+    public static func peerPid(_ fd: Int32) -> pid_t? {
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else { return nil }
+        return pid
+    }
+
     public static func writeAll(_ data: Data, to fd: Int32) -> Bool {
         data.withUnsafeBytes { raw -> Bool in
             var offset = 0
@@ -65,6 +78,8 @@ public struct LineReader {
     private let fd: Int32
     private let maxBytes: Int
     private var buffer = Data()
+    // True when the last read gave up waiting rather than finding the other side gone.
+    public private(set) var timedOut = false
 
     public init(fd: Int32, maxBytes: Int = MCPSocket.maxLineBytes) {
         self.fd = fd
@@ -82,7 +97,10 @@ public struct LineReader {
             guard buffer.count <= maxBytes else { return nil }
             let count = read(fd, &chunk, chunk.count)
             if count < 0 && errno == EINTR { continue }
-            guard count > 0 else { return nil }
+            guard count > 0 else {
+                timedOut = count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
+                return nil
+            }
             buffer.append(contentsOf: chunk[0..<count])
         }
     }

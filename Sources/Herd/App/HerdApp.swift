@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @MainActor static let mcpTools = MCPTools(store: store, remote: remote)
-    static let mcpServer = MCPSocketServer { request in await mcpTools.respond(to: request) }
+    static let mcpServer = MCPSocketServer { request, caller in await mcpTools.respond(to: request, caller: caller) }
 
     // Sampling has to start even when no window opens at launch, because the menu bar label needs live numbers.
     func applicationDidFinishLaunching(_ notification: Notification) {
