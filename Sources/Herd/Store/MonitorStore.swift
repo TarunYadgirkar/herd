@@ -138,6 +138,12 @@ final class MonitorStore {
         return nil
     }
 
+    // What assistants read over MCP: the newest frame, which keeps updating while no window is open.
+    var mcpSnapshot: MCPSnapshot? {
+        guard let latestFrame else { return nil }
+        return MCPSnapshot(system: latestFrame.system, groups: latestFrame.groups, ledger: projectTracker.ledger, processCount: latestFrame.processCount)
+    }
+
     func group(id: String?) -> AppGroup? {
         guard let id else { return nil }
         return groups.first { $0.id == id }

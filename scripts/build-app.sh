@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/build/Herd.app"
 TEAM_ID="5AKJYZ7USP"
 HELPER_ID="com.tarunyadgirkar.herd.helper"
+MCP_ID="com.tarunyadgirkar.herd.mcp"
 
 # Developer ID can be notarized and shipped; Apple Development runs the root helper on this Mac; ad-hoc runs without it.
 # Only this team's certificates count: the helper refuses an app signed by anyone else, so a stray identity would fail silently.
@@ -41,9 +42,10 @@ BIN_DIRS=()
 for arch in "${ARCHS[@]}"; do
   swift build -c release --arch "$arch" --product Herd
   swift build -c release --arch "$arch" --product HerdHelper
+  swift build -c release --arch "$arch" --product herd-mcp
   bin="$(swift build -c release --arch "$arch" --show-bin-path)"
   mkdir -p "$SLICES/$arch"
-  cp "$bin/Herd" "$bin/HerdHelper" "$SLICES/$arch/"
+  cp "$bin/Herd" "$bin/HerdHelper" "$bin/herd-mcp" "$SLICES/$arch/"
   BIN_DIRS+=("$SLICES/$arch")
 done
 
@@ -56,6 +58,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Library/LaunchDaemons"
 universal Herd "$APP/Contents/MacOS/Herd"
 universal HerdHelper "$APP/Contents/MacOS/HerdHelper"
+universal herd-mcp "$APP/Contents/MacOS/herd-mcp"
 cp "Resources/LaunchDaemons/$HELPER_ID.plist" "$APP/Contents/Library/LaunchDaemons/"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
@@ -72,6 +75,7 @@ IDENTITY="$(signing_identity)"
 SIGN_FLAGS=(--force --sign "$IDENTITY")
 [[ "$IDENTITY" != "-" ]] && SIGN_FLAGS+=(--options runtime --timestamp)
 codesign "${SIGN_FLAGS[@]}" --identifier "$HELPER_ID" "$APP/Contents/MacOS/HerdHelper" >/dev/null
+codesign "${SIGN_FLAGS[@]}" --identifier "$MCP_ID" "$APP/Contents/MacOS/herd-mcp" >/dev/null
 codesign "${SIGN_FLAGS[@]}" "$APP" >/dev/null
 codesign --verify --strict --deep "$APP"
 echo "Signed with: $IDENTITY"

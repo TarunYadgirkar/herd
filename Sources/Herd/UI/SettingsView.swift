@@ -9,6 +9,7 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
             Tab("Alerts", systemImage: "bell.badge") { AlertSettingsPane() }
             Tab("Other devices", systemImage: "laptopcomputer.and.iphone") { RemoteSettings() }
+            Tab("Assistants", systemImage: "sparkles") { AssistantSettings() }
         }
         .formStyle(.grouped)
         .frame(width: Self.width)
@@ -16,7 +17,7 @@ struct SettingsView: View {
     }
 }
 
-private struct SettingsFooter: View {
+struct SettingsFooter: View {
     let text: String
 
     init(_ text: String) { self.text = text }
