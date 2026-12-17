@@ -197,4 +197,39 @@ enum MCPReportTools {
         fields["uptime_hours"] = MCPFormat.round(stats.uptime / 3600)
         return .object(fields)
     }
+
+    // MARK: Alerts
+
+    static func recentAlerts(_ records: [AlertRecord], limit: Int) -> JSONValue {
+        [
+            "alerts_on": .bool(AlertSettings.isEnabled),
+            "cpu_alert": [
+                "above_percent": MCPFormat.round(AlertSettings.cpuThreshold, places: 0),
+                "for_minutes": MCPFormat.round(AlertSettings.cpuMinutes, places: 0),
+            ],
+            "alerts": .array(records.suffix(limit).reversed().map(alert)),
+            "note": "Kept since Herd opened. An app the user said not to alert about is left out.",
+        ]
+    }
+
+    static func alertKind(_ key: String) -> String {
+        switch key.split(separator: ":", maxSplits: 1).first {
+        case "cpu": "high_cpu"
+        case "memory": "memory_growth"
+        case "pressure": "memory_pressure"
+        case "heat": "heat"
+        default: "other"
+        }
+    }
+
+    private static func alert(_ record: AlertRecord) -> JSONValue {
+        [
+            "kind": .string(alertKind(record.key)),
+            "at": MCPFormat.time(record.date),
+            "title": .string(record.title),
+            "detail": .string(record.body),
+            "app": MCPFormat.text(record.appName),
+            "app_id": MCPFormat.text(record.appID),
+        ]
+    }
 }

@@ -31,6 +31,16 @@ enum AlertAction {
     static let groupKey = "groupID"
 }
 
+// One alert Herd raised, kept so assistants and scripts can ask what Herd has warned about.
+struct AlertRecord: Sendable, Equatable {
+    let key: String
+    let date: Date
+    let title: String
+    let body: String
+    let appID: String?
+    let appName: String?
+}
+
 // Alerts fire only on sustained conditions, never on momentary spikes, and each app gets a cooldown so Herd doesn't nag.
 @MainActor
 final class AlertMonitor {
@@ -78,6 +88,9 @@ final class AlertMonitor {
     }
 
     private var firedThisFrame: [String] = []
+    private static let recentLimit = 50
+    // Newest last. Kept in memory only, so it covers the time since Herd opened.
+    private(set) var recent: [AlertRecord] = []
 
     // Returns the alerts this frame triggered, whether or not macOS lets Herd show notifications, so the decisions are testable.
     @discardableResult
@@ -202,6 +215,8 @@ final class AlertMonitor {
         if let last = lastAlert[key], now.timeIntervalSince(last) < Self.cooldown { return }
         lastAlert[key] = now
         firedThisFrame.append(key)
+        recent.append(AlertRecord(key: key, date: now, title: title, body: body, appID: group?.id, appName: group?.name))
+        if recent.count > Self.recentLimit { recent.removeFirst(recent.count - Self.recentLimit) }
         guard canPost else { return }
         let content = UNMutableNotificationContent()
         content.title = title

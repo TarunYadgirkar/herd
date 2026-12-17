@@ -50,6 +50,22 @@ struct AssistantSettings: View {
             } footer: {
                 SettingsFooter("Any app that supports MCP can connect by running this command.")
             }
+            Section {
+                LabeledContent("Terminal") {
+                    Button("Copy Example") { copy(example: "top_apps --sort_by memory --limit 5") }
+                        .disabled(connector.command == nil)
+                }
+                LabeledContent("Links") {
+                    Button("Copy Example") { copyString("open \(HerdLink.scheme)://performance/cpu") }
+                }
+            } header: {
+                Text("Scripts and shortcuts")
+            } footer: {
+                SettingsFooter(
+                    "The same command answers scripts: give it a tool name and it prints JSON. Run it with help to see every tool. "
+                        + "\(HerdLink.scheme):// links open a page of Herd from Shortcuts, Raycast or a terminal."
+                )
+            }
         }
         .task { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
@@ -59,11 +75,20 @@ struct AssistantSettings: View {
         states = Dictionary(uniqueKeysWithValues: Assistant.allCases.map { ($0, connector.state(for: $0)) })
     }
 
+    // Quoted so the path survives a paste into a shell even when it has spaces.
     private func copyCommand() {
         guard let command = connector.command else { return }
+        copyString("\"\(command)\"")
+    }
+
+    private func copy(example arguments: String) {
+        guard let command = connector.command else { return }
+        copyString("\"\(command)\" \(arguments)")
+    }
+
+    private func copyString(_ text: String) {
         NSPasteboard.general.clearContents()
-        // Quoted so the path survives a paste into a shell even when it has spaces.
-        NSPasteboard.general.setString("\"\(command)\"", forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     // Claude Code's own command takes a second or two, so the change runs off the main thread.

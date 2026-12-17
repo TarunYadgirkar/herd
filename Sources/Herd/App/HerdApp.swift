@@ -47,6 +47,8 @@ struct HerdApp: App {
         .defaultSize(width: 560, height: 640)
         .restorationBehavior(.disabled)
         .commandsRemoved()
+        // Otherwise a herdapp:// link would also open an empty Process Info window.
+        .handlesExternalEvents(matching: [])
 
         Window("Herd Mini", id: "mini") {
             MiniMonitorView()
@@ -120,6 +122,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 Self.store.requestedSelection = groupID
                 MainWindowOpener.open()
             }
+        }
+    }
+
+    // herdapp:// links, from Shortcuts, launchers or `open` in a terminal.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            for url in urls { HerdLink(url)?.open(in: Self.store) }
         }
     }
 
