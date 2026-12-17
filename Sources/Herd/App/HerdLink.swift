@@ -39,12 +39,24 @@ enum HerdLink: Equatable {
         case .page(let item):
             UserDefaults.standard.set(item.rawValue, forKey: "sidebarItem")
         case .app(let name):
-            let groups = store.mcpSnapshot?.groups ?? store.groups
-            if let group = try? MCPReadTools.resolveApp(["app": .string(name)], in: groups) {
-                store.requestedSelection = group.id
-            }
             UserDefaults.standard.set(SidebarItem.processes.rawValue, forKey: "sidebarItem")
+            // A link that launched Herd arrives before the first sample, so the app is looked up once there is one.
+            Task { await Self.select(name, in: store) }
         }
         MainWindowOpener.open()
+    }
+
+    private static let firstFramePolls = 20
+    private static let firstFramePoll = Duration.milliseconds(250)
+
+    @MainActor
+    private static func select(_ name: String, in store: MonitorStore) async {
+        for _ in 0..<firstFramePolls {
+            if let snapshot = store.mcpSnapshot {
+                if let group = try? MCPReadTools.resolveApp(["app": .string(name)], in: snapshot.groups) { store.requestedSelection = group.id }
+                return
+            }
+            try? await Task.sleep(for: firstFramePoll)
+        }
     }
 }
