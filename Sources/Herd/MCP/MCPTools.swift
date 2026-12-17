@@ -146,6 +146,9 @@ final class MCPTools {
             return MCPReportTools.history(points: tools.store.archive.points(in: range), range: range)
         },
         "other_macs": { tools, _, _, _ in MCPReportTools.otherMacs(hosts: tools.remote.hosts, macs: tools.remote.macs) },
+        "recent_alerts": { tools, arguments, _, _ in
+            MCPReportTools.recentAlerts(tools.store.alerts.recent, limit: MCPReadTools.limit(arguments))
+        },
         "quit_app": { _, arguments, snapshot, caller in
             try MCPActionTools.act(MCPActionTools.quitAction(arguments), arguments: arguments, snapshot: snapshot, caller: caller)
         },

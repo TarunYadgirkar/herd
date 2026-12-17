@@ -150,6 +150,8 @@ private func makeProject(_ root: URL, marker: String) throws {
         #expect(fired.isEmpty)
         #expect(alerts.evaluate(frame(at: hold, cpu: 150), maxGap: 6) == ["cpu:bundle:com.example.runaway"])
         #expect(alerts.evaluate(frame(at: hold + 2, cpu: 150), maxGap: 6).isEmpty)
+        #expect(alerts.recent.map(\.key) == ["cpu:bundle:com.example.runaway"])
+        #expect(alerts.recent.first?.appName == "Runaway")
 
         let fresh = AlertMonitor()
         _ = fresh.evaluate(frame(at: 0, cpu: 150), maxGap: 6)

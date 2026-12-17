@@ -328,4 +328,96 @@ private final class BundleMarker {}
         #expect(replies[3]["error"]?["code"] == -32602)
         #expect(replies[4]["error"]?["code"] == -32601)
     }
+
+    // The same binary answers a script: one tool call from the arguments, JSON on stdout, and a usage mistake exits 2.
+    @Test func aScriptCanCallAToolFromTheCommandLine() throws {
+        let tool = try #require(Self.toolPath())
+        let folder = "/tmp/herd-cli-\(getpid())"
+        let path = "\(folder)/s.sock"
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let state = snapshot([chrome, server])
+        let socketServer = MCPSocketServer(path: path) { request, _ in
+            guard let result = try? MCPReadTools.findProcesses(state, arguments: request.arguments),
+                  let line = JSONLine.encode(result) else { return ToolResponse(text: "nope", isError: true) }
+            return ToolResponse(text: String(decoding: line, as: UTF8.self))
+        }
+        socketServer.configure(isEnabled: true)
+        defer { socketServer.configure(isEnabled: false) }
+
+        func run(_ arguments: [String]) throws -> (status: Int32, output: String) {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments
+            process.environment = ["HERD_MCP_SOCKET": path]
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        }
+
+        let found = try run(["find_processes", "--port", "3000"])
+        #expect(found.status == 0)
+        #expect(found.output.contains("\"pid\":200"))
+        #expect(try run(["rm_rf"]).status == 2)
+        let help = try run(["help"])
+        #expect(help.status == 0 && help.output.contains("top_apps"))
+    }
+}
+
+@Suite struct MCPCommandLineTests {
+    @Test func optionsAreTypedFromTheToolSchema() throws {
+        let command = try MCPCommandLine.parse(["top_apps", "--sort_by", "memory", "--limit=5"])
+        #expect(command == .call(ToolRequest(tool: "top_apps", arguments: ["sort_by": "memory", "limit": 5])))
+        let quit = try MCPCommandLine.parse(["quit_app", "--app", "Google Chrome", "--force"])
+        #expect(quit == .call(ToolRequest(tool: "quit_app", arguments: ["app": "Google Chrome", "force": true])))
+        let json = try MCPCommandLine.parse(["find_processes", "--json", #"{"port": 3000}"#])
+        #expect(json == .call(ToolRequest(tool: "find_processes", arguments: ["port": 3000])))
+    }
+
+    @Test func noArgumentsServesMCPAndMistakesAreExplained() {
+        #expect((try? MCPCommandLine.parse([])) == .serve)
+        #expect((try? MCPCommandLine.parse(["--help"])) == .help)
+        #expect((try? MCPCommandLine.parse(["list"])) == .listTools)
+        #expect(throws: MCPCommandLine.UsageError.self) { try MCPCommandLine.parse(["rm_rf"]) }
+        #expect(throws: MCPCommandLine.UsageError.self) { try MCPCommandLine.parse(["top_apps", "memory"]) }
+        #expect(throws: MCPCommandLine.UsageError.self) { try MCPCommandLine.parse(["top_apps", "--json", "[1]"]) }
+    }
+
+    @Test func everyToolIsListedWithItsOptions() {
+        let list = MCPCommandLine.toolList
+        for tool in MCPToolCatalog.tools { #expect(list.contains(tool.name)) }
+        #expect(list.contains("get_app --app <string>"))
+    }
+}
+
+@Suite struct AlertReportTests {
+    private func record(_ key: String, at seconds: TimeInterval, app: String? = nil) -> AlertRecord {
+        AlertRecord(key: key, date: Date(timeIntervalSince1970: seconds), title: "t", body: "b", appID: app.map { "bundle:\($0)" }, appName: app)
+    }
+
+    @Test func newestAlertsComeFirstAndAreCapped() {
+        let records = [record("heat", at: 1), record("cpu:bundle:Chrome", at: 2, app: "Chrome"), record("pressure", at: 3)]
+        let report = MCPReportTools.recentAlerts(records, limit: 2)
+        guard case .array(let alerts)? = report["alerts"] else { Issue.record("no alerts"); return }
+        #expect(alerts.count == 2)
+        #expect(alerts[0]["kind"] == "memory_pressure")
+        #expect(alerts[1]["kind"] == "high_cpu")
+        #expect(alerts[1]["app"] == "Chrome")
+        #expect(report["alerts_on"] != nil)
+    }
+}
+
+@Suite struct HerdLinkTests {
+    @Test func linksOpenPagesAndApps() {
+        #expect(HerdLink(URL(string: "herdapp://projects")!) == .page(.projects))
+        #expect(HerdLink(URL(string: "herdapp://performance/battery")!) == .page(.performance(.battery)))
+        #expect(HerdLink(URL(string: "herdapp://performance")!) == .page(.performance(.cpu)))
+        #expect(HerdLink(URL(string: "herdapp://app/Google%20Chrome")!) == .app("Google Chrome"))
+        #expect(HerdLink(URL(string: "herdapp://performance/nope")!) == nil)
+        #expect(HerdLink(URL(string: "herdapp://app")!) == nil)
+        #expect(HerdLink(URL(string: "herd://projects")!) == nil)
+    }
 }

@@ -131,10 +131,44 @@ enum Server {
     }
 }
 
+enum CommandLineRun {
+    static func printError(_ text: String) {
+        FileHandle.standardError.write(Data((text + "\n").utf8))
+    }
+
+    // One tool call for a script: the answer's JSON on stdout, or Herd's message on stderr.
+    static func call(_ request: ToolRequest) -> Int32 {
+        var app = AppConnection()
+        let response = app.call(request)
+        guard !response.isError else {
+            printError(response.text)
+            return 1
+        }
+        print(response.text)
+        return 0
+    }
+
+    static func serve() {
+        // A person who runs this in a terminal would otherwise see it wait silently for MCP messages.
+        if isatty(STDIN_FILENO) == 1 { printError("herd-mcp is waiting for an MCP client on stdin. Run `herd-mcp help` for the command-line mode.") }
+        var app = AppConnection()
+        while let line = readLine(strippingNewline: true) {
+            guard !line.isEmpty, let message = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)) else { continue }
+            guard let reply = Server.respond(to: message, app: &app), let data = JSONLine.encode(reply) else { continue }
+            FileHandle.standardOutput.write(data)
+        }
+    }
+}
+
 signal(SIGPIPE, SIG_IGN)
-var app = AppConnection()
-while let line = readLine(strippingNewline: true) {
-    guard !line.isEmpty, let message = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)) else { continue }
-    guard let reply = Server.respond(to: message, app: &app), let data = JSONLine.encode(reply) else { continue }
-    FileHandle.standardOutput.write(data)
+do {
+    switch try MCPCommandLine.parse(Array(CommandLine.arguments.dropFirst())) {
+    case .serve: CommandLineRun.serve()
+    case .help: print(MCPCommandLine.usage)
+    case .listTools: print(MCPCommandLine.toolList)
+    case .call(let request): exit(CommandLineRun.call(request))
+    }
+} catch {
+    CommandLineRun.printError(error.message)
+    exit(2)
 }
