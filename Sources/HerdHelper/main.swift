@@ -28,7 +28,8 @@ final class HelperService: NSObject, HerdHelperProtocol {
             diskRead: usage.ri_diskio_bytesread,
             diskWrite: usage.ri_diskio_byteswritten,
             footprint: usage.ri_phys_footprint,
-            threads: threadCount(pid)
+            threads: threadCount(pid),
+            compressed: CompressedMemory.bytes(of: pid, footprint: usage.ri_phys_footprint)
         )
     }
 

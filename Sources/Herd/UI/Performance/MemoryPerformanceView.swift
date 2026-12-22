@@ -39,7 +39,7 @@ struct MemoryPerformanceView: View {
     private var memorySeries: [ChartSeries] {
         let points = context.points
         let stack = ChartSeries.stacked([
-            ChartLayer(name: "App", color: ChartPalette.appMemory, values: points.map(\.appMemory)),
+            ChartLayer(name: "Apps", color: ChartPalette.appMemory, values: points.map(\.appMemory)),
             ChartLayer(name: "Wired", color: ChartPalette.wiredMemory, values: points.map(\.wiredMemory)),
             ChartLayer(name: "Compressed", color: ChartPalette.compressedMemory, values: points.map(\.compressedMemory)),
         ])
@@ -48,13 +48,13 @@ struct MemoryPerformanceView: View {
             baseline: points.map { $0.appMemory + $0.wiredMemory + $0.compressedMemory },
             fill: .solid(opacity: ChartPalette.bandOpacity), lineWidth: 0
         )
-        let used = ChartSeries(name: "Used", color: ChartPalette.total, values: points.map(\.memoryUsed), fill: .none, lineWidth: 1.25)
+        let used = ChartSeries(name: "Total", color: ChartPalette.total, values: points.map(\.memoryUsed), fill: .none, lineWidth: 1.25)
         return stack + [cached, used]
     }
 
     private var stats: [PerformanceStat] {
         [
-            PerformanceStat(label: "App", value: Format.bytes(system.appMemory), swatch: ChartPalette.appMemory),
+            PerformanceStat(label: "Apps", value: Format.bytes(system.appMemory), swatch: ChartPalette.appMemory),
             PerformanceStat(label: "Wired", value: Format.bytes(system.wiredMemory), help: "Can't be freed", swatch: ChartPalette.wiredMemory),
             PerformanceStat(label: "Compressed", value: Format.bytes(system.compressedMemory), swatch: ChartPalette.compressedMemory),
             PerformanceStat(label: "Cached", value: Format.bytes(system.cachedFiles), help: "Freed first", swatch: ChartPalette.cachedFiles),

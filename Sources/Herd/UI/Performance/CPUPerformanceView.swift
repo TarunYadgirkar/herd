@@ -15,8 +15,8 @@ struct CPUPerformanceView: View {
         PerformanceChart(
             title: "CPU usage",
             series: ChartSeries.stacked([
-                ChartLayer(name: "User", color: ChartPalette.cpuUser, values: context.points.map(\.cpuUser)),
-                ChartLayer(name: "System", color: ChartPalette.cpuSystem, values: context.points.map(\.cpuSystem)),
+                ChartLayer(name: "Programs", color: ChartPalette.cpuUser, values: context.points.map(\.cpuUser)),
+                ChartLayer(name: "Kernel", color: ChartPalette.cpuSystem, values: context.points.map(\.cpuSystem)),
             ]),
             unit: .fraction,
             context: context,
@@ -33,15 +33,10 @@ struct CPUPerformanceView: View {
     }
 
     private var stats: [PerformanceStat] {
-        var stats = [
-            PerformanceStat(label: "User", value: Format.percent(system.cpuUser * 100), swatch: ChartPalette.cpuUser),
-            PerformanceStat(label: "System", value: Format.percent(system.cpuSystem * 100), swatch: ChartPalette.cpuSystem),
-            PerformanceStat(label: "Load", value: PerformanceFormat.load(system.loadAverage), help: "1, 5, 15 min"),
+        [
+            PerformanceStat(label: "Programs", value: Format.percent(system.cpuUser * 100), swatch: ChartPalette.cpuUser),
+            PerformanceStat(label: "Kernel", value: Format.percent(system.cpuSystem * 100), swatch: ChartPalette.cpuSystem),
+            PerformanceStat(label: "Up for", value: Format.duration(system.uptime)),
         ]
-        if let kernel = system.kernelCPUPercent {
-            stats.append(PerformanceStat(label: "kernel_task", value: Format.percent(kernel)))
-        }
-        stats.append(PerformanceStat(label: "Uptime", value: Format.duration(system.uptime)))
-        return stats
     }
 }

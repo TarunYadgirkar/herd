@@ -60,7 +60,7 @@ struct EnergyPerformanceView: View {
             PerformanceStat(label: "GPU", value: Format.watts(power.gpuWatts), swatch: ChartPalette.gpuPower),
             neuralEngine,
             memory,
-            PerformanceStat(label: "Used", value: PerformanceFormat.wattHours(used / Self.secondsPerHour)),
+            PerformanceStat(label: "Used in this view", value: PerformanceFormat.wattHours(used / Self.secondsPerHour)),
         ].compactMap { $0 }
     }
 }
@@ -88,8 +88,6 @@ private struct EnergyTodayCard: View {
                 Text("App")
                 numberHeader("Energy")
                 numberHeader("CPU time")
-                numberHeader("Network")
-                numberHeader("Disk")
             }
             .font(.captionText)
             .foregroundStyle(.secondary)
@@ -100,8 +98,6 @@ private struct EnergyTodayCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     number(PerformanceFormat.wattHours(row.energyWattHours))
                     number(PerformanceFormat.cpuTime(row.cpuSeconds))
-                    number(PerformanceFormat.bytes(row.networkBytes))
-                    number(PerformanceFormat.bytes(row.diskBytes))
                 }
             }
             if otherHardware > 0 {
@@ -110,8 +106,6 @@ private struct EnergyTodayCard: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     number(PerformanceFormat.wattHours(otherHardware))
-                    number(PerformanceFormat.missing)
-                    number(PerformanceFormat.missing)
                     number(PerformanceFormat.missing)
                 }
                 .foregroundStyle(.secondary)

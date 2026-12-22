@@ -30,7 +30,7 @@ struct ProcessTableView: View, Equatable {
     // Automatic sizing is switched off below, so this has to fit one line of table text plus the heat cell's inset.
     private static let rowHeight: CGFloat = 26
 
-    @AppStorage("processTableColumns") private var columnStorage = Data()
+    @AppStorage("processTableColumns.v2") private var columnStorage = Data()
     @State private var columnCustomization = TableColumnCustomization<TableRowItem>()
     @State private var expanded: Set<String> = []
     @State private var collapsedWhileSearching: Set<String> = []
@@ -104,6 +104,7 @@ struct ProcessTableView: View, Equatable {
         Group {
             metricColumn(.cpu, value: \.cpu)
             metricColumn(.memory, value: \.memory)
+            inRAMColumn
             metricColumn(.impact, value: \.impact)
             metricColumn(.energy, value: \.energy)
             metricColumn(.gpu, value: \.gpu)
@@ -137,6 +138,20 @@ struct ProcessTableView: View, Equatable {
         }
         .width(min: 80, ideal: 110)
         .customizationID("trend")
+    }
+
+    // Memory matches Activity Monitor, which counts compressed and swapped-out pages; this is what the app actually holds in RAM now.
+    private var inRAMColumn: some TableColumnContent<TableRowItem, KeyPathComparator<TableRowItem>> {
+        TableColumn("In RAM", value: \.inRAM) { row in
+            Text(row.isUnavailable ? "–" : Format.bytes(row.metrics.inRAM))
+                .font(.metric)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 6)
+                .help("How much of this memory is in RAM right now. The rest is compressed or swapped to disk.")
+        }
+        .width(min: 64, ideal: 76)
+        .customizationID("inRAM")
     }
 
     // SceneStorage only survives with window restoration on, which macOS turns off by default, so column choices live in user defaults.
@@ -187,9 +202,9 @@ struct ProcessTableView: View, Equatable {
                 HeatValue(column: column, value: row[keyPath: value]).equatable()
             }
         }
-        .width(min: 64, ideal: column == .network || column == .disk || column == .impact || column == .energy ? 104 : 76)
+        .width(min: 64, ideal: column == .network || column == .disk ? 96 : 76)
         .customizationID(column.rawValue)
-        .defaultVisibility(column == .disk ? .hidden : .automatic)
+        .defaultVisibility(column == .disk || column == .gpu || column == .energy ? .hidden : .automatic)
     }
 
     private func isUnavailable(_ row: TableRowItem, _ column: MetricColumn) -> Bool {

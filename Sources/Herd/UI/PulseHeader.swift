@@ -290,13 +290,11 @@ private struct MemoryTile: View {
     }
 
     private var swapLabel: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "externaldrive.fill").font(.footnoteText)
-            Text(Format.bytes(system.swapUsed)).font(.metricSmall)
-        }
+        Text("\(Format.bytes(system.swapUsed)) swap")
+            .font(.metricSmall)
         .foregroundStyle(system.isSwapHeavy ? Theme.warning : .secondary)
         .fixedSize()
-        .help("Swap")
+        .help("Memory moved to disk because RAM ran short")
     }
 
     private var totalLabel: String {
