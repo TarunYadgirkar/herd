@@ -143,12 +143,17 @@ struct ProcessTableView: View, Equatable {
     // Memory matches Activity Monitor, which counts compressed and swapped-out pages; this is what the app actually holds in RAM now.
     private var inRAMColumn: some TableColumnContent<TableRowItem, KeyPathComparator<TableRowItem>> {
         TableColumn("In RAM", value: \.inRAM) { row in
-            Text(row.isUnavailable ? "–" : Format.bytes(row.metrics.inRAM))
-                .font(.metric)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.horizontal, 6)
-                .help("How much of this memory is in RAM right now. The rest is compressed or swapped to disk.")
+            if row.isUnavailable {
+                Text("–")
+                    .font(.metric)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 6)
+            } else {
+                HeatValue(column: .memory, value: row.inRAM)
+                    .equatable()
+                    .help("How much of this memory is in RAM right now. The rest is compressed or swapped to disk.")
+            }
         }
         .width(min: 64, ideal: 76)
         .customizationID("inRAM")
@@ -199,7 +204,8 @@ struct ProcessTableView: View, Equatable {
                     .padding(.horizontal, 6)
                     .accessibilityLabel("Not available")
             } else {
-                HeatValue(column: column, value: row[keyPath: value]).equatable()
+                // Memory is tinted in the In RAM column instead: a mostly swapped-out app isn't costing RAM.
+                HeatValue(column: column, value: row[keyPath: value], isTinted: column != .memory).equatable()
             }
         }
         .width(min: 64, ideal: column == .network || column == .disk ? 96 : 76)

@@ -60,7 +60,7 @@ struct EnergyPerformanceView: View {
             PerformanceStat(label: "GPU", value: Format.watts(power.gpuWatts), swatch: ChartPalette.gpuPower),
             neuralEngine,
             memory,
-            PerformanceStat(label: "Used in this view", value: PerformanceFormat.wattHours(used / Self.secondsPerHour)),
+            PerformanceStat(label: "Used, last \(context.historyRange.title)", value: PerformanceFormat.wattHours(used / Self.secondsPerHour)),
         ].compactMap { $0 }
     }
 }

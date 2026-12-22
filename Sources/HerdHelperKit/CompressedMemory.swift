@@ -20,6 +20,10 @@ public enum CompressedMemory {
         let status = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(port, task_flavor_t(TASK_VM_INFO), $0, &count) }
         }
-        return status == KERN_SUCCESS ? info.compressed : nil
+        guard status == KERN_SUCCESS else { return nil }
+        // A virtual machine's compressed pages can exceed its own footprint, so the part counted as elsewhere stops at what
+        // the footprint holds beyond the anonymous memory still resident.
+        let resident = min(info.internal, info.phys_footprint)
+        return min(info.compressed, info.phys_footprint - resident)
     }
 }

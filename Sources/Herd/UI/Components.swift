@@ -130,6 +130,7 @@ struct HeatValue: View, Equatable {
     let column: MetricColumn
     let value: Double
     var isApproximate = false
+    var isTinted = true
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
@@ -137,11 +138,11 @@ struct HeatValue: View, Equatable {
     private static let highHeat = 0.66
 
     nonisolated static func == (lhs: HeatValue, rhs: HeatValue) -> Bool {
-        lhs.column == rhs.column && lhs.isApproximate == rhs.isApproximate && lhs.column.displayed(lhs.value) == rhs.column.displayed(rhs.value)
+        lhs.column == rhs.column && lhs.isApproximate == rhs.isApproximate && lhs.isTinted == rhs.isTinted && lhs.column.displayed(lhs.value) == rhs.column.displayed(rhs.value)
     }
 
     var body: some View {
-        let heat = column.heat(value)
+        let heat = isTinted ? column.heat(value) : 0
         let isHigh = heat >= Self.highHeat
         Text((isApproximate ? "≈ " : "") + column.format(value))
             .font(.metric)
@@ -218,7 +219,7 @@ struct MemoryBreakdown: View {
     private func legend(_ text: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(text).monospacedDigit().lineLimit(1)
+            Text(text).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
         }
     }
 }

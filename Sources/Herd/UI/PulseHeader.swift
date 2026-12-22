@@ -46,6 +46,7 @@ private struct PulseTiles: View {
     let history: SystemHistory
 
     private static let minimumTiles = 2
+    private static let gpuActiveShare = 0.05
 
     @State private var width: CGFloat = 0
 
@@ -76,7 +77,8 @@ private struct PulseTiles: View {
         var kinds: [TileKind] = [.cpu, .memory]
         if isThermalAlert { kinds.append(.power) }
         kinds.append(.network)
-        if system.gpuUtilization != nil { kinds.append(.gpu) }
+        // An idle GPU tile is a 0% and a flat line; it shows up once something has used the GPU in the last few minutes.
+        if system.gpuUtilization != nil && history.gpu.peak >= Self.gpuActiveShare { kinds.append(.gpu) }
         kinds.append(.disk)
         if hasPowerTile && !isThermalAlert { kinds.append(.power) }
         return kinds
