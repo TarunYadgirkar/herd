@@ -50,8 +50,7 @@ struct MemoryPerformanceView: View {
             baseline: points.map { $0.appMemory + $0.wiredMemory + $0.compressedMemory },
             fill: .solid(opacity: ChartPalette.bandOpacity), lineWidth: 0
         )
-        let used = ChartSeries(name: "Total", color: ChartPalette.total, values: points.map(\.memoryUsed), fill: .none, lineWidth: 1.25)
-        return stack + [cached, used]
+        return stack + [cached]
     }
 
     private var stats: [PerformanceStat] {

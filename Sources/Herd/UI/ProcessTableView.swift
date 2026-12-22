@@ -324,7 +324,8 @@ private struct TrendCell: View {
 
     private func color(_ latest: Double) -> Color {
         let heat = column.heat(latest)
-        return heat > Self.heatedTrend ? Theme.heatColor(heat) : Theme.accent
+        // A column of green squiggles reads as noise; trends stay grey until the app is actually busy.
+        return heat > Self.heatedTrend ? Theme.heatColor(heat) : Theme.neutral
     }
 }
 
