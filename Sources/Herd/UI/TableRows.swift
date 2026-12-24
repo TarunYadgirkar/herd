@@ -58,13 +58,14 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
             subtitle: subtitle,
             count: count,
             flags: [isApproximate, isSuspended, isUnavailable, lacksCounters],
-            values: MetricColumn.allCases.map { $0.displayed($0.value(metrics)) } + [Double(metrics.threads)],
+            values: MetricColumn.allCases.map { $0.displayed($0.value(metrics)) } + [Double(metrics.threads), MetricColumn.memory.displayed(inRAM)],
             badges: badges
         )
     }
 
     var cpu: Double { metrics.cpu }
     var memory: Double { Double(metrics.memory) }
+    var inRAM: Double { Double(metrics.inRAM) }
     var impact: Double { metrics.energyImpact }
     var energy: Double { metrics.energy }
     var gpu: Double { metrics.gpu }
@@ -223,7 +224,7 @@ enum TableRowBuilder {
     // Table headers start a newly picked column in ascending order, which puts the idlest processes on top.
     // A number column should open on its biggest users, the way Activity Monitor does; a second click still flips it.
     static func largestFirstOnNewColumn(_ next: [KeyPathComparator<TableRowItem>], previous: [KeyPathComparator<TableRowItem>]) -> [KeyPathComparator<TableRowItem>] {
-        guard let first = next.first, first.keyPath != previous.first?.keyPath, metric(for: first.keyPath) != nil else { return next }
+        guard let first = next.first, first.keyPath != previous.first?.keyPath, sortValue(for: first.keyPath) != nil else { return next }
         var largestFirst = first
         largestFirst.order = .reverse
         return [largestFirst] + next.dropFirst()
@@ -252,6 +253,7 @@ enum TableRowBuilder {
         case \TableRowItem.network: { $0.metrics.network }
         case \TableRowItem.disk: { $0.metrics.disk }
         case \TableRowItem.threads: { Double($0.metrics.threads) }
+        case \TableRowItem.inRAM: { MetricColumn.memory.displayed($0.inRAM) }
         default: nil
         }
     }

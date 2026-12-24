@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MemoryPerformanceView: View {
     let context: PerformanceContext
+    let groups: [AppGroup]
 
     private var system: SystemSnapshot { context.system }
 
@@ -26,6 +27,7 @@ struct MemoryPerformanceView: View {
             yDomain: 0...Double(max(system.memoryTotal, 1)),
             contributors: .memory
         )
+        BiggestAppsCard(groups: groups)
         PressureCard(context: context)
         PerformanceChart(
             title: "Swap used",
@@ -39,7 +41,7 @@ struct MemoryPerformanceView: View {
     private var memorySeries: [ChartSeries] {
         let points = context.points
         let stack = ChartSeries.stacked([
-            ChartLayer(name: "App", color: ChartPalette.appMemory, values: points.map(\.appMemory)),
+            ChartLayer(name: "Apps", color: ChartPalette.appMemory, values: points.map(\.appMemory)),
             ChartLayer(name: "Wired", color: ChartPalette.wiredMemory, values: points.map(\.wiredMemory)),
             ChartLayer(name: "Compressed", color: ChartPalette.compressedMemory, values: points.map(\.compressedMemory)),
         ])
@@ -48,13 +50,12 @@ struct MemoryPerformanceView: View {
             baseline: points.map { $0.appMemory + $0.wiredMemory + $0.compressedMemory },
             fill: .solid(opacity: ChartPalette.bandOpacity), lineWidth: 0
         )
-        let used = ChartSeries(name: "Used", color: ChartPalette.total, values: points.map(\.memoryUsed), fill: .none, lineWidth: 1.25)
-        return stack + [cached, used]
+        return stack + [cached]
     }
 
     private var stats: [PerformanceStat] {
         [
-            PerformanceStat(label: "App", value: Format.bytes(system.appMemory), swatch: ChartPalette.appMemory),
+            PerformanceStat(label: "Apps", value: Format.bytes(system.appMemory), swatch: ChartPalette.appMemory),
             PerformanceStat(label: "Wired", value: Format.bytes(system.wiredMemory), help: "Can't be freed", swatch: ChartPalette.wiredMemory),
             PerformanceStat(label: "Compressed", value: Format.bytes(system.compressedMemory), swatch: ChartPalette.compressedMemory),
             PerformanceStat(label: "Cached", value: Format.bytes(system.cachedFiles), help: "Freed first", swatch: ChartPalette.cachedFiles),
@@ -161,5 +162,65 @@ private struct PressureCard: View {
         let tight = segments.filter { $0.pressure != .normal }.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }
         guard tight > 0 else { return "Normal the whole time" }
         return "High for \(Format.duration(tight)). Now \(MemoryPressureCopy.title(context.system.pressure))"
+    }
+}
+
+// Activity Monitor's memory number counts what the compressor squeezed and what was swapped out, so an idle app can look
+// huge. Each bar shows the whole number with the part actually in RAM filled in.
+private struct BiggestAppsCard: View {
+    let groups: [AppGroup]
+
+    private static let rowLimit = 8
+    private static let barHeight: CGFloat = 8
+    private static let numberWidth: CGFloat = 150
+
+    var body: some View {
+        let top = Array(groups.sorted { $0.metrics.memory > $1.metrics.memory }.prefix(Self.rowLimit))
+        let largest = Double(top.first?.metrics.memory ?? 1)
+        PerformanceCard(title: "Biggest apps") {
+            ChartLegend(items: [
+                LegendItem(name: "In RAM", color: ChartPalette.appMemory),
+                LegendItem(name: "Compressed or on disk", color: ChartPalette.appMemory.opacity(0.3)),
+            ])
+        } content: {
+            Grid(alignment: .leading, horizontalSpacing: Theme.groupSpacing, verticalSpacing: Theme.itemSpacing) {
+                ForEach(top) { group in
+                    row(group, largest: largest)
+                }
+            }
+        }
+    }
+
+    private func row(_ group: AppGroup, largest: Double) -> some View {
+        let metrics = group.metrics
+        return GridRow {
+            HStack(spacing: 6) {
+                GroupIcon(group: group, size: 16)
+                Text(group.name).lineLimit(1)
+            }
+            .frame(minWidth: 140, alignment: .leading)
+            GeometryReader { proxy in
+                let total = proxy.size.width * Double(metrics.memory) / max(largest, 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(ChartPalette.appMemory.opacity(0.3)).frame(width: total)
+                    Capsule().fill(ChartPalette.appMemory).frame(width: total * share(metrics))
+                }
+            }
+            .frame(height: Self.barHeight)
+            HStack(spacing: 4) {
+                Text(Format.bytes(metrics.memory)).foregroundStyle(.primary)
+                Text("· \(Format.bytes(metrics.inRAM)) in RAM").foregroundStyle(.secondary)
+            }
+            .font(.metricSmall)
+            .frame(minWidth: Self.numberWidth, alignment: .trailing)
+            .gridColumnAlignment(.trailing)
+        }
+        .font(.calloutText)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(group.name), \(Format.bytes(metrics.memory)), \(Format.bytes(metrics.inRAM)) in RAM")
+    }
+
+    private func share(_ metrics: Metrics) -> Double {
+        metrics.memory > 0 ? Double(metrics.inRAM) / Double(metrics.memory) : 0
     }
 }

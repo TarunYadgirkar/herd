@@ -67,6 +67,7 @@ final class ProcessSampler {
         let reported: ReportedUsage?
         let memory: UInt64
         let threads: Int
+        var compressed: UInt64?
     }
 
     private let ticksToNanos: Double
@@ -164,7 +165,7 @@ final class ProcessSampler {
             diskWrite: usage.diskWrite,
             time: now
         )
-        return Reading(counters: counters, reported: nil, memory: usage.footprint, threads: Int(usage.threads))
+        return Reading(counters: counters, reported: nil, memory: usage.footprint, threads: Int(usage.threads), compressed: usage.compressed)
     }
 
     private func buildSamples(_ kernelList: [KernelProcess], readings: [Reading?], extras: ProcessExtras) -> [ProcessSample] {
@@ -251,6 +252,7 @@ final class ProcessSampler {
             workingDirectory: info.workingDirectory
         )
         sample.isUnavailable = reading == nil
+        sample.compressedBytes = min(reading?.compressed ?? 0, sample.memoryBytes)
         if let reported = reading?.reported {
             Self.apply(reported, to: &sample)
             return sample
@@ -302,7 +304,10 @@ final class ProcessSampler {
             diskWrite: usage.ri_diskio_byteswritten,
             time: now
         )
-        return Reading(counters: counters, reported: nil, memory: usage.ri_phys_footprint, threads: threadCount(pid))
+        return Reading(
+            counters: counters, reported: nil, memory: usage.ri_phys_footprint, threads: threadCount(pid),
+            compressed: CompressedMemory.bytes(of: pid, footprint: usage.ri_phys_footprint)
+        )
     }
 
     private func threadCount(_ pid: pid_t) -> Int {

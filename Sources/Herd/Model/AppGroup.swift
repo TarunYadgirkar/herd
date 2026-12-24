@@ -18,6 +18,7 @@ enum GroupKind: Int, CaseIterable, Sendable, Identifiable {
 struct Metrics: Sendable, Equatable {
     var cpu: Double = 0
     var memory: UInt64 = 0
+    var compressed: UInt64 = 0
     var energy: Double = 0
     var gpu: Double = 0
     var diskRead: Double = 0
@@ -30,12 +31,14 @@ struct Metrics: Sendable, Equatable {
 
     var disk: Double { diskRead + diskWrite }
     var network: Double { netIn + netOut }
+    var inRAM: UInt64 { memory - min(compressed, memory) }
 
     init() {}
 
     init(_ sample: ProcessSample) {
         cpu = sample.cpuPercent
         memory = sample.memoryBytes
+        compressed = sample.compressedBytes
         energy = sample.energyWatts
         gpu = sample.gpuPercent
         diskRead = sample.diskReadBps
@@ -51,6 +54,7 @@ struct Metrics: Sendable, Equatable {
         var sum = Metrics()
         sum.cpu = lhs.cpu + rhs.cpu
         sum.memory = lhs.memory + rhs.memory
+        sum.compressed = lhs.compressed + rhs.compressed
         sum.energy = lhs.energy + rhs.energy
         sum.gpu = lhs.gpu + rhs.gpu
         sum.diskRead = lhs.diskRead + rhs.diskRead

@@ -13,6 +13,8 @@ struct ProcessSample: Sendable, Identifiable, Hashable {
     let startTime: Date?
     var cpuPercent: Double
     var memoryBytes: UInt64
+    // The part of memoryBytes squeezed by the compressor or swapped to disk; 0 when Herd couldn't read it.
+    var compressedBytes: UInt64 = 0
     var energyWatts: Double
     var diskReadBps: Double
     var diskWriteBps: Double

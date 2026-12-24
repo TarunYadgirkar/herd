@@ -9,7 +9,7 @@ enum MetricColumn: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .cpu: "CPU"
         case .memory: "Memory"
-        case .impact: "Energy Impact"
+        case .impact: "Energy"
         case .energy: "Power"
         case .gpu: "GPU"
         case .network: "Network"
@@ -54,13 +54,13 @@ enum MetricColumn: String, CaseIterable, Identifiable, Sendable {
     // Where a cell starts to tint and where the tint is at full strength.
     var heatRange: ClosedRange<Double> {
         switch self {
-        case .cpu: 2...150
-        case .memory: 100_000_000...4_000_000_000
-        case .impact: 2...150
-        case .energy: 0.05...8
-        case .gpu: 2...60
-        case .network: 10_000...20_000_000
-        case .disk: 100_000...100_000_000
+        case .cpu: 10...200
+        case .memory: 500_000_000...8_000_000_000
+        case .impact: 10...200
+        case .energy: 0.5...10
+        case .gpu: 10...80
+        case .network: 200_000...20_000_000
+        case .disk: 2_000_000...100_000_000
         }
     }
 

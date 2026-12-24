@@ -310,9 +310,14 @@ private struct LiveStats: View {
                 }
                 HStack(spacing: Theme.itemSpacing) {
                     StatTile(title: "CPU", value: live.isUnavailable ? nil : prefix(live) + Format.percent(live.cpuPercent))
-                    StatTile(title: "Memory", value: live.isUnavailable ? nil : prefix(live) + Format.bytes(live.memoryBytes))
                     StatTile(title: "Power", value: live.isApproximate ? nil : Format.watts(live.energyWatts))
                     StatTile(title: "Threads", value: live.threads > 0 ? String(live.threads) : nil)
+                }
+                if !live.isUnavailable {
+                    let metrics = Metrics(live)
+                    MemoryBreakdown(memory: metrics.memory, inRAM: metrics.inRAM, isApproximate: live.isApproximate)
+                        .padding(Theme.innerPadding)
+                        .surface()
                 }
             }
         } else {

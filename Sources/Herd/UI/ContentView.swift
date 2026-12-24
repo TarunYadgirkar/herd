@@ -122,7 +122,7 @@ struct ContentView: View {
     private var countSummary: String {
         let groups = store.groups.filter { scope.includes($0.kind) }
         let processes = groups.reduce(0) { $0 + $1.processes.count }
-        let summary = "\(processes) processes in \(groups.count) groups"
+        let summary = "\(processes.formatted()) processes"
         return store.isPaused ? "Paused · \(summary)" : summary
     }
 

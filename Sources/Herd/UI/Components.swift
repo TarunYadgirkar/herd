@@ -130,6 +130,7 @@ struct HeatValue: View, Equatable {
     let column: MetricColumn
     let value: Double
     var isApproximate = false
+    var isTinted = true
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
@@ -137,11 +138,11 @@ struct HeatValue: View, Equatable {
     private static let highHeat = 0.66
 
     nonisolated static func == (lhs: HeatValue, rhs: HeatValue) -> Bool {
-        lhs.column == rhs.column && lhs.isApproximate == rhs.isApproximate && lhs.column.displayed(lhs.value) == rhs.column.displayed(rhs.value)
+        lhs.column == rhs.column && lhs.isApproximate == rhs.isApproximate && lhs.isTinted == rhs.isTinted && lhs.column.displayed(lhs.value) == rhs.column.displayed(rhs.value)
     }
 
     var body: some View {
-        let heat = column.heat(value)
+        let heat = isTinted ? column.heat(value) : 0
         let isHigh = heat >= Self.highHeat
         Text((isApproximate ? "≈ " : "") + column.format(value))
             .font(.metric)
@@ -168,5 +169,57 @@ struct StatePill: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(color.opacity(0.12), in: Capsule())
+    }
+}
+
+// Memory the way Activity Monitor counts it, split into what is in RAM now and what the compressor squeezed or swapped out.
+struct MemoryBreakdown: View {
+    let memory: UInt64
+    let inRAM: UInt64
+    var isApproximate = false
+
+    private static let barHeight: CGFloat = 6
+
+    private var elsewhere: UInt64 { memory - min(inRAM, memory) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Memory")
+                    .font(.captionText)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text((isApproximate ? "≈ " : "") + Format.bytes(memory))
+                    .font(.displaySmall)
+            }
+            GeometryReader { proxy in
+                HStack(spacing: 2) {
+                    Capsule().fill(Theme.accent).frame(width: proxy.size.width * share)
+                    if elsewhere > 0 { Capsule().fill(Theme.neutral.opacity(0.45)) }
+                }
+            }
+            .frame(height: Self.barHeight)
+            HStack {
+                legend(Format.bytes(inRAM) + " in RAM", color: Theme.accent)
+                Spacer()
+                if elsewhere > 0 { legend(Format.bytes(elsewhere) + " compressed or on disk", color: Theme.neutral) }
+            }
+            .font(.captionText)
+            .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Memory \(Format.bytes(memory)), \(Format.bytes(inRAM)) in RAM")
+    }
+
+    private var share: CGFloat {
+        guard memory > 0 else { return 0 }
+        return CGFloat(min(inRAM, memory)) / CGFloat(memory)
+    }
+
+    private func legend(_ text: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+        }
     }
 }

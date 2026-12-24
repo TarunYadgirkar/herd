@@ -61,9 +61,7 @@ struct SensorsPerformanceView: View {
             ("Battery", sensors.batteryCelsius),
         ]
         let temperatures = readings.compactMap { label, value in value.map { PerformanceStat(label: label, value: PerformanceFormat.temperature($0)) } }
-        let fans = sensors.fans.map { PerformanceStat(label: $0.name, value: PerformanceFormat.rpm($0.rpm)) }
-        let noFans = sensors.fans.isEmpty ? [PerformanceStat(label: "Fans", value: "None")] : []
-        return temperatures + fans + noFans
+        return temperatures
     }
 }
 

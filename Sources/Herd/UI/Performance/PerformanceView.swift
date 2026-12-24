@@ -40,7 +40,7 @@ struct PerformanceView: View {
     private func sectionView(_ context: PerformanceContext) -> some View {
         switch section {
         case .cpu: CPUPerformanceView(context: context, cores: store.archive.corePoints(in: range))
-        case .memory: MemoryPerformanceView(context: context)
+        case .memory: MemoryPerformanceView(context: context, groups: store.groups)
         case .gpu: GPUPerformanceView(context: context)
         case .network: ThroughputPerformanceView(context: context, kind: .network, usage: store.archive.appUsageToday)
         case .disk: ThroughputPerformanceView(context: context, kind: .disk, usage: store.archive.appUsageToday)

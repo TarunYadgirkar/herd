@@ -99,15 +99,12 @@ private struct InspectorHeader: View {
                         .lineLimit(2)
                         .textSelection(.enabled)
                     HStack(spacing: 6) {
-                        Image(systemName: kindSymbol)
-                        Label("\(group.processes.count)", systemImage: "square.stack")
-                            .labelStyle(.titleAndIcon)
+                        Text(summary)
                         if group.isSuspended { PausedGlyph() }
                     }
-                    .font(.subheadText.monospacedDigit())
+                    .font(.subheadText)
                     .foregroundStyle(.secondary)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(summary)
                 }
             }
             if let path { PathRow(group: group, path: path) }
@@ -116,23 +113,15 @@ private struct InspectorHeader: View {
 
     private var summary: String {
         let count = group.processes.count
-        let paused = group.isSuspended ? ", paused" : ""
-        return "\(kindTitle), \(count) \(count == 1 ? "process" : "processes")\(paused)"
-    }
-
-    private var kindSymbol: String {
-        switch group.kind {
-        case .apps: "app"
-        case .background: "gearshape.2"
-        case .system: "apple.logo"
-        }
+        let paused = group.isSuspended ? " · Paused" : ""
+        return "\(kindTitle) · \(count) \(count == 1 ? "process" : "processes")\(paused)"
     }
 
     private var kindTitle: String {
         switch group.kind {
         case .apps: "App"
-        case .background: "Background"
-        case .system: "macOS"
+        case .background: "Background service"
+        case .system: "Part of macOS"
         }
     }
 
@@ -178,28 +167,25 @@ private struct ExplanationSection: View {
 private struct LiveNumbersSection: View {
     let group: AppGroup
 
-    private static let rows: [[MetricColumn]] = [[.cpu, .memory], [.energy, .gpu], [.network, .disk]]
-
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            Label("\(group.metrics.threads)", systemImage: "line.3.horizontal")
-                .font(.metricSmall)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("\(group.metrics.threads) threads")
+        let metrics = group.metrics
+        VStack(spacing: Theme.itemSpacing) {
+            MemoryBreakdown(memory: metrics.memory, inRAM: metrics.inRAM, isApproximate: group.hasApproximateData)
+                .padding(Theme.innerPadding)
+                .surface()
             Grid(horizontalSpacing: Theme.itemSpacing, verticalSpacing: Theme.itemSpacing) {
-                ForEach(Self.rows, id: \.self) { row in
+                ForEach(rows, id: \.self) { row in
                     GridRow {
-                        ForEach(row) { column in
-                            MetricTile(column: column, value: column.value(group.metrics), isApproximate: isApproximate(column))
-                        }
+                        ForEach(row) { MetricTile(column: $0, value: $0.value(metrics), isApproximate: group.hasApproximateData && $0 == .cpu) }
                     }
                 }
             }
         }
     }
 
-    private func isApproximate(_ column: MetricColumn) -> Bool {
-        group.hasApproximateData && (column == .cpu || column == .memory)
+    // GPU only earns a tile while the app is using it; otherwise the slot shows disk.
+    private var rows: [[MetricColumn]] {
+        [[.cpu, .energy], [.network, group.metrics.gpu >= 1 ? .gpu : .disk]]
     }
 }
 
@@ -209,20 +195,19 @@ private struct MetricTile: View {
     let isApproximate: Bool
 
     var body: some View {
-        let heat = column.heat(value)
         VStack(alignment: .leading, spacing: 2) {
-            Label(column.title, systemImage: column.symbol)
+            Text(column.title)
                 .font(.captionText)
                 .foregroundStyle(.secondary)
             Text((isApproximate ? "≈ " : "") + column.format(value))
                 .font(.displaySmall)
+                .foregroundStyle(column.heat(value) >= 0.66 ? Theme.hotText : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Theme.innerPadding)
         .padding(.vertical, Theme.itemSpacing)
-        .background(Theme.heatFill(heat), in: RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
         .surface()
         .accessibilityElement(children: .combine)
     }
@@ -258,7 +243,7 @@ private struct HistoryChart: View {
 
     private static let window: Double = 300
     private static let height: CGFloat = 90
-    private static let axisMarks: [Double] = [-300, -200, -100, 0]
+    private static let axisMarks: [Double] = [-300, 0]
 
     var body: some View {
         let points = self.points
@@ -267,10 +252,9 @@ private struct HistoryChart: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.calloutText.weight(.medium))
                 Spacer()
-                Label(format(peak), systemImage: "arrow.up.to.line")
+                Text("Peak \(format(peak))")
                     .font(.metricSmall)
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Peak \(format(peak))")
             }
             if points.count > 1 {
                 chart(points, ceiling: max(peak * 1.15, minimumCeiling))
@@ -301,7 +285,7 @@ private struct HistoryChart: View {
             AxisGridLine()
             AxisValueLabel {
                 if let seconds = value.as(Double.self) {
-                    Text(seconds == 0 ? "now" : "\(Int(-seconds))s").font(.footnoteText.monospacedDigit())
+                    Text(seconds == 0 ? "now" : "5 min ago").font(.footnoteText)
                 }
             }
         }

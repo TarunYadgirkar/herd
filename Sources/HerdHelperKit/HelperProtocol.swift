@@ -42,8 +42,10 @@ public struct RawUsage: Codable, Sendable, Equatable {
     public let diskWrite: UInt64
     public let footprint: UInt64
     public let threads: Int32
+    // Optional so a Herd built before this field still decodes replies from an older helper, and the other way round.
+    public let compressed: UInt64?
 
-    public init(pid: Int32, cpuTicks: UInt64, energyNanojoules: UInt64, idleWakeups: UInt64, diskRead: UInt64, diskWrite: UInt64, footprint: UInt64, threads: Int32) {
+    public init(pid: Int32, cpuTicks: UInt64, energyNanojoules: UInt64, idleWakeups: UInt64, diskRead: UInt64, diskWrite: UInt64, footprint: UInt64, threads: Int32, compressed: UInt64? = nil) {
         self.pid = pid
         self.cpuTicks = cpuTicks
         self.energyNanojoules = energyNanojoules
@@ -52,6 +54,7 @@ public struct RawUsage: Codable, Sendable, Equatable {
         self.diskWrite = diskWrite
         self.footprint = footprint
         self.threads = threads
+        self.compressed = compressed
     }
 
     public static func encode(_ usages: [RawUsage]) -> Data {
