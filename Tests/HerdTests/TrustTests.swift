@@ -221,6 +221,18 @@ private func makeProject(_ root: URL, marker: String) throws {
     }
 }
 
+@Suite struct AlertRequestTests {
+    // macOS writes the request's identifier to the system log in clear, though it masks the title and body.
+    @MainActor @Test func theIdentifierDoesNotNameTheProjectButStaysTheSame() {
+        let identifier = { AlertMonitor.request(key: $0, group: nil, title: "app is working hard", body: "").identifier }
+        let first = identifier("cpu:project:/Users/x/code/app")
+        #expect(!["project", "Users", "code", "app"].contains { first.contains($0) })
+        #expect(identifier("cpu:project:/Users/x/code/app") == first)
+        #expect(identifier("memory:project:/Users/x/code/app") != first)
+        #expect(identifier("cpu:project:/Users/x/code/api") != first)
+    }
+}
+
 @Suite(.serialized) struct AlertDecisionTests {
     private func frame(at seconds: TimeInterval, cpu: Double, groupID: String = "bundle:com.example.runaway") -> Frame {
         var process = sample(pid: 77, name: "runaway", path: "/Applications/Runaway.app/Contents/MacOS/runaway", arguments: ["runaway"], cwd: nil)
