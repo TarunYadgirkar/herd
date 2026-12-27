@@ -192,6 +192,8 @@ import Testing
         Case("openssl", "enc", "-aes-256-cbc", "-k", "FAKE1", "-in", "a", kept: ["-aes-256-cbc -k", "-in a"]),
         Case("sh", "-c", "printf %s FAKE1 | gh secret set NAME; gh secret set NAME <<< FAKE2", kept: ["| gh secret set NAME; gh secret set NAME <<<"]),
         Case("sh", "-c", "sudo -S whoami <<< 'FAKE one FAKE'", kept: ["sudo -S whoami <<<"]),
+        Case("ngrok", "http", "-authtoken", "FAKE1", "8080", kept: ["ngrok http -authtoken", "8080"]),
+        Case("kubectl", "exec", "app", "-n", "secret", "--", "java", "-password", "FAKE1", kept: ["java -password"]),
         Case("kubectl", "patch", "secret", "db", "-p", #"{"data": {"a": "FAKE1"}}"#, kept: ["kubectl patch secret db -p"]),
         Case("supabase", "db", "push", "-p", "FAKE1", kept: ["supabase db push -p"]),
         Case("npm", "config", "set", "_auth", "FAKE1", kept: ["npm config set _auth"]),
