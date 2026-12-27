@@ -42,6 +42,7 @@ struct RemoteMacView: View {
             SectionMessage(title: host, symbol: "laptopcomputer", message: RemoteSummary.waiting(mac))
             if mac?.needsKey == true || mac?.failure != nil {
                 RemoteKeyField(host: host, prompt: RemoteKeyField.pastePrompt) {}
+                    .id(host)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: Self.keyFieldWidth)
                     .frame(maxWidth: .infinity)
