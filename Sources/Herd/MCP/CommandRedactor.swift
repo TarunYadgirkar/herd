@@ -130,15 +130,15 @@ enum CommandRedactor {
     private static func unclosed(_ stops: String) -> String { #"(?:(?!\#(closing))\#(not(stops)))"# }
     private static let letter = unclosed(#"\s"#)
     private static let word =
-        #"(?:(?!\#(closing))(?:\\++\#(any)|"(?:\\\#(any)|\#(not(#""\"#)))*"|\$'(?:\\\#(any)|\#(not(#"'\\"#)))*'|'\#(not("'"))*'|\#(not(#"\s"#))))++"#
+        #"(?:(?!\#(closing))(?:\\++\#(any)|"(?:\\\#(any)|\#(not(#""\"#)))*"|\$'(?:\\\#(any)|\#(not(#"'\\"#)))*'|'\#(not("'"))*'|\$\(\#(not("()"))*\)|\#(not(#"\s"#))))++"#
     private static let untilNextFlag = #"(?:(?!\s+(?:--?[a-z]|\w[\w+.-]*://))\#(any))++"#
     // The same quote again, unless a backslash escapes it.
     private static let endQuote = #"(?<!\\)(?:(?:\\\\){1,9}(?=["'`]))?\k<q>"#
     private static let quotedText = #"(?<q>\#(quote))(?:(?!\#(endQuote))\#(any))*+(?:\#(endQuote))?"#
     private static let quoted = #"\#(quotedText)(?:(?<=["'`\#(apostrophe)])(?=[\w\\"'$\#(apostrophe)])\#(word))?"#
 
-    private static let secret = #"(?=[tspkacbjo])(?:token|secret|(?<!by|com|tres)pass(?!enger|ive|-?through|port|ed|es|ing|with)"#
-        + #"|(?<=[_;-])pwd|key|auth|cred|bearer|cookie|session|jwt|(?<![a-z])(?:pat|otp)(?![a-z]))"#
+    private static let secret = #"(?=[tspkacbjom])(?:token(?!i[sz]|(?<=max[\w-]{0,20}token)s)|secret|(?<!by|com|tres)pass(?!enger|ive|-?through|port|ed|es|ing|with)"#
+        + #"|(?<=[_;&?-])pwd|key(?!board|map|word|checking)|auth(?!or(?!i[sz]))|cred|bearer|cookie|session|jwt|mnemonic|(?<![a-z])(?:pat|otp|pw)(?![a-z]))"#
     private static let secretName = #"[\w.%-]*\#(secret)[\[\]\w.%-]*+"#
     private static let anyName = "[\(flagged)-\(named)]"
     private static let anyMark = "[\(flagged)-\(password)]"
@@ -148,7 +148,7 @@ enum CommandRedactor {
 
     private static let nextArgument = "(?:\(end)[\(value)\(line)])+"
     private static let shellOperator = #"(?:&&|\|\|?|[;<>&]|\d?>\S*)\s"#
-    private static let gap = #"(?:\#(nextArgument)|\\*["'`]?(?:\s|\\\n)++(?!\#(shellOperator))|\\*["'`]\s*,\s*)"#
+    private static let gap = #"(?:\#(nextArgument)|\\*["'`]?(?:\s|\\\n)++(?:<<<\s*)?(?!\#(shellOperator))|\\*["'`]\s*,\s*)"#
     private static let scheme = "(?:(?:basic|bearer|digest|token)\(anyName)?\(gap))?"
     // Another flag means the one before it took no value, and a mask with only punctuation after it is a value already hidden.
     private static let isValue = #"(?!\#(mask)[,;)\]}\#(end)]|\\*["'`]?\#(mask)\#(flagged)|\\*["'`]?(?-i:-[A-Za-z]|--\#(flagWords))[=\s"'`\\\#(end)\#(flagged)-\#(password)]"#
@@ -180,19 +180,31 @@ enum CommandRedactor {
     // Tools whose password flag is a single letter that means something harmless elsewhere. The flag, and the subcommand it
     // belongs to, can come anywhere later in the same command.
     private static let passwordFlags: [(tool: NSRegularExpression, steps: [NSRegularExpression])] = [
-        (#"mysql(?:dump|admin|import|check|show|sh)?|mariadb(?:-\w+)?|mycli|sshpass|mongo(?:sh|dump|restore|export|import)?"#, nil, "-p"),
-        ("docker|podman|nerdctl|buildah|skopeo|helm|oc|cf|az", "login", "-p"),
+        (#"mysql(?:dump|admin|import|check|show|sh|slap|binlog|pump|_upgrade)?|mariadb(?:-\w+)?|mycli|cqlsh|supabase|sshpass"#
+            + "|mongo(?:sh|dump|restore|export|import)?|yt-dlp|altool|7z[az]?|(?:un)?rar", nil, "-p"),
+        ("twine|poetry|uv", "upload|publish", "-p"),
+        ("zip|unzip|sqlcmd|mosquitto_(?:pub|sub)|ssh-keygen", nil, "-P"),
+        ("ssh-keygen", nil, "-N"),
+        ("openssl", #"enc|aes-[\w-]+"#, "-[kK]"),
+        ("https?|xhs?", nil, "-a"),
+        // curl reads cookies from the file named here unless there is an = in it.
+        ("curl", nil, #"-\#(switches)b(?=\#(gap)?\\*["'`]?[\w.%-]+\#(named)?=)"#),
+        ("gh", "secret", "(?:-b|--body)=?|<<<"),
+        ("sudo", #"-\w*S"#, "<<<"),
+        ("kubectl|oc", "secrets?", "-p|--patch=?"),
+        ("aws|az", "put-parameter|keyvault", "--value=?"),
+        ("docker|podman|nerdctl|buildah|skopeo|helm|oras|crane|oc|cf|az", "login", "-p"),
         ("security", "(?:unlock|create)-keychain|set-keychain-password|add-(?:generic|internet)-password", "-p"),
         ("security", "set-keychain-password", "-o"),
         ("security", #"set-[\w-]*partition-list"#, "-k"),
         ("security", "import|export", "-P"),
         (#"security|ldap\w+"#, nil, "-w"),
-        ("redis-cli", nil, "-a"),
-        ("redis-cli", nil, "(?i:auth)\(named)(?=\(gap))"),
+        ("(?:redis|valkey)-(?:cli|benchmark)", nil, "-a"),
+        ("(?:redis|valkey)-cli", nil, "(?i:auth)\(named)(?=\(gap))"),
     ].compactMap { (name: String, subcommand: String?, flag: String) in
         let steps = [subcommand.map { "(?:\($0))\(nameEnd)" }, flag].compactMap(\.self)
         guard let tool = try? NSRegularExpression(pattern: "\(tool)(?>\(name))\(nameEnd)", options: .caseInsensitive) else { return nil }
-        return (tool, steps.compactMap { try? NSRegularExpression(pattern: #"(?<=[\s"'\#(apostrophe)\#(value)])\#($0)"#) })
+        return (tool, steps.compactMap { try? NSRegularExpression(pattern: #"(?<=[\s"'\#(apostrophe)\#(value)])(?:\#($0))"#) })
     }
 
     // MARK: Rules
@@ -200,10 +212,10 @@ enum CommandRedactor {
     // Addresses: user:password@ even with / ? # or @ in the password, a lone token@, and a login cut off before its @.
     private static let addresses: [(kept: String, secret: String)] = [
         (#"\#(value)\#(not(#"\s"'{"#))*?://(?!\[)"#, #"\#(unclosed("/?#:@"))*:\#(notPort)(?:(?!://)\#(unclosed("")))*(?=@)"#),
-        (#"://(?!\[)"#, #"\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?:(?!://)\#(letter))*(?=@)"#),
+        (#"(?<!/)//(?!\[)"#, #"\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?:(?!://)\#(letter))*(?=@)"#),
         (#"://(?!git@)"#, #"\#(unclosed(#"\s/?#@"#))+(?=@)"#),
         (#"://(?!\[)\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?![*$])"#, "\(letter)+"),
-        (#"hooks\.slack\.com/\w+/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot"#, "\(letter)+"),
+        (#"hooks\.slack\.com/\w+/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot|rtmps?://\#(unclosed(#"\s/"#))+/[\w-]+/"#, "\(letter)+"),
     ]
 
     private static let names = compile(["'", apostrophe].map { (#"\#($0)\\*"\#($0)\\*"\#($0)|\#($0)\\+\#($0)\#($0)"#, apostrophe) } + addresses.map(hiding) + [
@@ -222,7 +234,13 @@ enum CommandRedactor {
         let secretValue = argument(or: unquoted)
         let values: [(kept: String, secret: String)] = [
             // In --token -a1Key2 the last word may be the secret, or a flag with a secret after it, so its mark is kept for that.
-            (#"\#(flagged)\#(gap)\#(isValue)\\*["'`]?"#, #"(?:-[\[\]\w.%-]+(?=\#(flagged)\\*["'`\#(end)])|(?<=\s)-[\[\]\w.%-]+(?=\#(flagged)[=\s]))"#),
+            (#"\#(flagged)\#(gap)\#(isValue)\\*["'`\#(apostrophe)]?"#, "(?:" + [(value, end), (#""'`\#(apostrophe)"#, #"\\"'`\#(apostrophe)"#), (#"\s"#, #"=\s"#)]
+                .map { #"(?<=[\#($0)])-[\[\]\w.%-]+(?=\#(flagged)[\#($1)])"# }.joined(separator: "|") + ")"),
+            // echo password | docker login --password-stdin
+            (#"(?<![\w-])(?:echo|printf)\s+"#, #"(?:(?!\s?\||(?:echo|printf)\s)(?:\#(quotedText)|\#(not("|;&\n"))))++(?=\s?\|\s*(?:sudo\s(?:[^|;&]{0,99}\s)?(?-i:-\w*S)|[^|;&]{0,200}(?:password-stdin|chpasswd|--with-token|secret\#(named)\s+set)))"#),
+            // Any value of a Kubernetes secret, but not of a config map.
+            (#"--from-literal(?:=|\#(gap))(?<=secret\#(named)[\s\S]{1,400})"#, #"(?:(?<=\#(value)(?:--from-literal=)?)\#(any)+|\#(quoted)|\#(word))"#),
+            (#"(?:identified\s+(?:with\s+\S{1,60}\s+)?(?:by|as)(?:\s+password\#(named))?|password\#(named)\s+for\s[^=;]{1,99}=)\s*\#(isValue)"#, "(?:\(quoted)|\(word))"),
             // Docker's -p maps a port, even when the image or container is called mysql.
             (#"(?i:auth)\#(named)\#(password)\#(gap)"#, #"\#(secretValue)(?:\#(gap)\#(word))?"#),
             (#"(?<q>\#(quote))-\w\#(password)"#, #"(?:(?!\#(endQuote))\#(any))+"#),
@@ -231,13 +249,13 @@ enum CommandRedactor {
             // {"value": "value", "name": "NAME"}, ["--name", "value"], set_name("value")
             (#"(?<![\w-])value\\*["'`]?\s*[:=]\s*"#, #"(?:\#(quoted)|\#(not("\n}\"'`"))++)(?=\#(besideName))"#),
             (#"\#(anyName)\\*["'`]?\s+value\s*[:=]\s*"#, #"(?:\#(quoted)|\#(not("\n"))+)"#),
-            (#"\#(anyName)\\*["'`\])]*\s*(?::[\w\s.|\[\]]{1,40}(?==))?[:=]+>?\s*"#, quoted),
+            (#"\#(anyName)\\*["'`\])}]*\s*(?:(?::[\w\s.|\[\]]{1,40}(?==))?!?[:=]+>?|(?:\|\||\?\?|or\b)=?)\s*"#, quoted),
             (#"\#(anyName)\\*["'`]\s*,\#(not("{}")){0,300}?["'`]value\\*["'`]\s*:\s*"#, #"(?:\#(quoted)|\#(not(#"\s,}\]"'`"#))+)"#),
             (#"(?:\#(flagged)|\(\\*["'`][\w.%-]+\#(named))\\*["'`]\s*,\s*\#(isValue)"#, quoted),
             (#"(?<=(?:key|token|secret|pass(?:word)?|auth)\#(named))\((?=\s*\\*["'`])"#, #"(?:\#(quotedText)|\#(not("()")))+"#),
             (#"\#(anyName)\\*["'`]?\s*[:=]\s*(?=[\[{])"#, "\(any)+"),
             (#"\#(anyName)\\*["'`]\s*:\s*"#, #"\#(not(#"\s,}\]"'`"#))+"#),
-            (#"\\*["'`]headers\\*["'`]\s*:\s*"#, #"\{(?:\#(quotedText)|\#(not("{}")))*\}?"#),
+            (#"headers\\*["'`]?\s*[:=(]\s*"#, #"\{(?:\#(quotedText)|\#(not("{}")))*\}?"#),
             // A line of YAML: "password: my pass"
             (#"\n[ -]*+[\w.%-]*+\#(ownName):[ ]+"#, #"(?:\#(quoted)|\#(not("\n"))+)"#),
             // ?name=value&other=1, and a form body with spaces in it, where the rest can't be told apart.
@@ -251,11 +269,12 @@ enum CommandRedactor {
             (#"(?<q>\#(quote))[\w.%-]*(?:\#(ownName)=|\#(header))"#, #"(?:(?!\#(endQuote))\#(any))+"#),
             (#"(?:\#(ownName):\#(nextArgument)|\#(header)\s*)(?!//)\#(scheme)\#(isValue)"#, secretValue),
             // A header or login is only a secret when it has two parts, so python -u and next -H stay readable.
-            (#"(?:(?<![\w-])-(?-i:\#(switches)H)|header\#(anyName)?)(?:\#(gap)|=)\#(isValue)\#(has(":="))"#, argument(or: untilNextFlag)),
-            (#"(?<![\w-])(?:-(?-i:\#(switches)[uU])(?:\#(gap)|=|)|--(?:proxy-)?user(?:\#(gap)|=))\#(isValue)(?!\#(requirement))\#(has(":,%"))"#, secretValue),
+            (#"(?:(?<![\w-])-(?-i:\#(switches)H)|headers?\#(anyName)?)(?:\#(gap)|=)\#(isValue)\#(has(":="))"#, argument(or: untilNextFlag)),
+            (#"(?<![\w-])(?:-(?-i:\#(switches)[uU])(?:\#(gap)|=|)|--(?:cert|(?:proxy-)?user)(?:\#(gap)|=))\#(isValue)(?!\#(requirement))\#(has(":,%"))"#, secretValue),
             (#"\#(flagged)\#(gap)\#(scheme)\#(isValue)"#, secretValue),
-            (#"(?:authtoken|_(?:key|token|secret|password)|(?<![\w.-])(?:password|bearer))\#(named)\#(gap)(?:is\s+)?(?!(?:value)?[:=]>?\s|\\*["'`][\w.-]*\\*["'`]\s*:)\#(isValue)"#, secretValue),
-            (#"\#(ownName)(?:=|\s+[:=]>?\s+)\#(scheme)"#, unquoted),
+            (#"(?:authtoken|requirepass|masterauth|(?<!\w)_auth|_(?:key|token|secret|password)|(?<![\w.-])(?:password|bearer))\#(named)\#(gap)(?:is\s+)?(?!(?:value)?[:=]>?\s|\\*["'`][\w.-]*\\*["'`]\s*:)\#(isValue)"#, secretValue),
+            (#"(?<![\w-])(?:setenv|set\#(gap)-\w*x\w*)\#(gap)[\w-]+\#(named)\#(gap)"#, secretValue),
+            (#"\#(ownName)(?:\+?=|\\*["'`]?\s+[:=][=>]?\s+)\#(scheme)"#, unquoted),
             // user:password@host with nothing before it.
             (#"(?<![\w/.@:%+-])(?!(?:npm|jsr|workspace|file|pkg|github|gitlab):)"#, #"[\w.%+-]+\#(anyName)?:(?![/"'`])\#(letter)+(?=@(?!sha\d)[\w\[])"#),
             // Well-known token shapes, wherever they appear.

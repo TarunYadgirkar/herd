@@ -149,10 +149,57 @@ import Testing
         Case("app", "--password", "-FAKE-key-1", "--logLevel", "debug", kept: ["app --password"]),
         Case("app", "--password", "-FAKEkey9", "host", kept: ["app --password"]),
         Case("app", "--password", "-FAKEkey one FAKE", kept: ["app --password"]),
+        Case("app", "--password", "-FAKEkey\"FAKE", "--port", "3000", kept: ["app --password", "--port 3000"]),
         Case("app", "--token", "-FAKEkey+/FAKE=", "--port", "3000", kept: ["--port 3000"]),
         Case("claude", "--mcp-config", #"{"args":["--oauth","--API_KEY","FAKE1","--port"]}"#, kept: ["--port"]),
         Case("server", "--enable-auth", "--jwtSecret", "-FAKE1", "--port", "3000", kept: ["--port 3000"]),
         Case("sh", "-c", "server --enable-auth --jwtSecret -FAKE1 --port 3000", kept: ["--port 3000"]),
+    ]
+
+    static let everydayTools: [Case] = [
+        Case("sh", "-c", "echo 'FAKE|FAKE' | docker login -u me --password-stdin ghcr.io", kept: ["echo", "| docker login -u me --password-stdin"]),
+        Case("sh", "-c", "printf '%s' FAKE1 | gh auth login --with-token && sleep 9", kept: ["| gh auth login --with-token && sleep 9"]),
+        Case("sh", "-c", "date; echo FAKE1 | sudo -kS whoami", kept: ["date; echo", "| sudo -kS whoami"]),
+        Case("sh", "-c", "docker login --password-stdin <<< 'FAKE one FAKE'", kept: ["docker login --password-stdin"]),
+        Case("kubectl", "create", "secret", "generic", "db", "--from-literal=a=FAKE one FAKE", "--from-literal", "b=FAKE2", "-n", "app", kept: ["generic db --from-literal=", "-n app"]),
+        Case("sh", "-c", "kubectl create secret generic db --from-literal='a=FAKE one FAKE' -n app", kept: ["-n app"]),
+        Case("mysql", "-e", "CREATE USER 'me'@'%' IDENTIFIED BY 'FAKE1'; SELECT 1", kept: ["CREATE USER 'me'@'%' IDENTIFIED BY", "; SELECT 1"]),
+        Case("mysql", "-e", "ALTER USER 'me'@'h' IDENTIFIED WITH mysql_native_password BY 'FAKE one FAKE'", kept: ["ALTER USER 'me'@'h' IDENTIFIED WITH"]),
+        Case("mysql", "-e", "SET PASSWORD FOR 'me'@'h' = 'FAKE1'", kept: ["SET PASSWORD"]),
+        Case("mysqlbinlog", "-uroot", "-pFAKE1", "x.000001", kept: ["mysqlbinlog -uroot -p", "x.000001"]),
+        Case("redis-cli", "CONFIG", "SET", "requirepass", "FAKE1", kept: ["redis-cli CONFIG SET requirepass"]),
+        Case("valkey-cli", "-a", "FAKE1", "ping", kept: ["valkey-cli -a", "ping"]),
+        Case("curl", "-b", "sid=FAKE1; other=FAKE2", "https://x.dev", kept: ["curl -b", "https://x.dev"]),
+        Case("curl", "--cert", "c.pem:FAKE1", "https://x.dev", kept: ["curl --cert", "https://x.dev"]),
+        Case("http", "-a", "me:FAKE1", "x.dev", kept: ["http -a", "x.dev"]),
+        Case("ssh-keygen", "-p", "-P", "FAKE1", "-N", "FAKE2", "-f", "k", kept: ["ssh-keygen -p -P", "-N", "-f k"]),
+        Case("gh", "secret", "set", "NAME", "--body", "FAKE1", "-R", "o/r", kept: ["gh secret set NAME --body", "-R o/r"]),
+        Case("gh", "secret", "set", "NAME", "-bFAKE1", kept: ["gh secret set NAME -b"]),
+        Case("aws", "ssm", "put-parameter", "--name", "/x/db", "--value", "FAKE1", "--type", "SecureString", kept: ["--name /x/db --value", "--type SecureString"]),
+        Case("ffmpeg", "-i", "in.mp4", "-f", "flv", "rtmp://live.x.dev/app/FAKE1", kept: ["-f flv rtmp://live.x.dev/app/"]),
+        Case("ffmpeg", "-headers", "X-Custom: FAKE1", "-i", "https://x.dev/a.m3u8", kept: ["ffmpeg -headers", "-i https://x.dev/a.m3u8"]),
+        Case("mount_smbfs", "//me:FAKE1@h/s", "/mnt", kept: ["@h/s /mnt"]),
+        Case("node", "-e", "const k = process.env.API_KEY || 'FAKE1'; process.env.TOKEN ??= 'FAKE2'; go()", kept: ["const k = process.env.API_KEY", "; go()"]),
+        Case("node", "-e", "fetch('https://x.dev', { headers: { 'x-custom': 'FAKE1' } })", kept: ["fetch('https://x.dev', { headers:"]),
+        Case("python3", "-c", "k = os.environ.get('API_KEY') or 'FAKE1'\ngo()", kept: ["os.environ.get('API_KEY') or", "go()"]),
+        Case("codex", "-c", #"mcp_servers.x.http_headers={"X-Custom"="FAKE1"}"#, kept: ["mcp_servers.x.http_headers="]),
+        Case("sh", "-c", "DB_PW=FAKE1 TOKEN+=FAKE2 npm start", kept: ["DB_PW=", "npm start"]),
+        Case("fish", "-c", "set -gx TOKEN 'FAKE one FAKE'; npm start", kept: ["set -gx TOKEN", "; npm start"]),
+        Case("app", "https://h.dev/?user=me&pwd=FAKE1&page=2", kept: ["user=me&pwd=", "&page=2"]),
+        Case("zip", "-r", "-P", "FAKE1", "x.zip", "a", kept: ["zip -r -P", "x.zip a"]),
+        Case("7z", "x", "-pFAKE1", "a.7z", kept: ["7z x -p", "a.7z"]),
+        Case("openssl", "enc", "-aes-256-cbc", "-k", "FAKE1", "-in", "a", kept: ["-aes-256-cbc -k", "-in a"]),
+        Case("sh", "-c", "printf %s FAKE1 | gh secret set NAME; gh secret set NAME <<< FAKE2", kept: ["| gh secret set NAME; gh secret set NAME <<<"]),
+        Case("sh", "-c", "sudo -S whoami <<< 'FAKE one FAKE'", kept: ["sudo -S whoami <<<"]),
+        Case("kubectl", "patch", "secret", "db", "-p", #"{"data": {"a": "FAKE1"}}"#, kept: ["kubectl patch secret db -p"]),
+        Case("supabase", "db", "push", "-p", "FAKE1", kept: ["supabase db push -p"]),
+        Case("npm", "config", "set", "_auth", "FAKE1", kept: ["npm config set _auth"]),
+        Case("curl", "-sb", "sid=FAKE1", "https://x.dev", kept: ["curl -sb", "https://x.dev"]),
+        Case("sh", "-c", "TOKEN=$(echo FAKE1 | base64) npm start", kept: ["TOKEN=", "npm start"]),
+        Case("sh", "-c", "if [ \"$TOKEN\" = FAKE1 ] || [[ $TOKEN == FAKE2 ]]; then go; fi", kept: ["; then go; fi"]),
+        Case("node", "-e", "if (token !== 'FAKE1') go()", kept: ["if (token !==", ") go()"]),
+        Case("anvil", "--mnemonic", "FAKE one FAKE", "--port", "8545", kept: ["anvil --mnemonic", "--port 8545"]),
+        Case("twine", "upload", "-u", "me", "-p", "FAKE1", "dist/x", kept: ["twine upload -u me -p", "dist/x"]),
     ]
 
     // The quote that closes a tool's path, and an escaped or lone one, must not pass for the start of quoted text.
@@ -231,7 +278,7 @@ import Testing
         Case("run", "AKIAFAKE12345678"), Case("run", "eyJFAKE12345678.eyJFAKE.FAKE"), Case("run", "hf_FAKEFAKEFAKEFAKEFAKEFAKEFAKE"),
     ]
 
-    @Test(arguments: [oneString, addresses, separate, wrapped, afterASwitch, quotedTools, besideTheName, json, pairs, shapes].flatMap(\.self))
+    @Test(arguments: [oneString, addresses, separate, wrapped, afterASwitch, everydayTools, quotedTools, besideTheName, json, pairs, shapes].flatMap(\.self))
     func aSecretNeverLeaves(_ test: Case) {
         let shown = MCPFormat.command(test.arguments)
         #expect(!shown.contains("FAKE"))
@@ -257,6 +304,7 @@ import Testing
         ["sh", "-c", "docker run -e \"DB_HOST=mysql\" -p 3000 app"],
         ["server", "--enable-auth", "--logLevel", "debug"],
         ["sh", "-c", "server --enable-auth \\\n  --port 3000"],
+        ["ssh", "-o", "StrictHostKeyChecking=no", "me@host"],
         ["ssh", "mysql", "-p", "2222"],
         ["sh", "-c", "ssh mysql -p 2222 'tail -f x.log'"],
         ["sh", "-c", "mysql \"app\" < x.sql; ssh \"me@host\" -p 2222"],
@@ -268,6 +316,13 @@ import Testing
         ["curl", "-sSfL", "http://localhost:3000/x"],
         ["app", "-gpu", "0:1"],
         ["git", "clone", "git@github.com:org/repo.git"],
+        ["git", "log", "--author", "me", "--oneline"],
+        ["env", "TOKENIZERS_PARALLELISM=false", "vllm", "serve", "--max-tokens", "512", "--tokenizer", "gpt2"],
+        ["kubectl", "create", "configmap", "x", "--from-literal=LOG_LEVEL=debug"],
+        ["curl", "-b", "cookies.txt", "--cert", "/x/c.pem", "https://x.dev"],
+        ["sh", "-c", "echo hello | tee x.log; docker login --help"],
+        ["sh", "-c", "echo hello | sudo tee /etc/my-files; echo x | prettier --stdin-filepath a.ts"],
+        ["uv", "run", "-p", "3.12", "x.py"],
         ["git", "clone", "ssh://git@github.com/org/repo"],
         ["npm exec @playwright/mcp@latest --port 3000"],
         ["npm", "install", "react@npm:preact@10", "npm:react@18.2.0"],
