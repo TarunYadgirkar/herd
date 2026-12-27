@@ -4,16 +4,16 @@ import HerdMCPKit
 import Testing
 @testable import Herd
 
-private func snapshot(of pid: pid_t) throws -> MCPSnapshot {
-    var sample = try #require(ProcessSampler().sample().first { $0.pid == pid })
+private func snapshot(of pids: pid_t...) throws -> MCPSnapshot {
+    var samples = ProcessSampler().sample().filter { pids.contains($0.pid) }
+    try #require(samples.count == pids.count)
     // The table only tracks ports for dev tools, so an app or a part of macOS arrives here with none.
-    sample.listeningPorts = []
-    let member = GroupedProcess(sample: sample, title: sample.name, subtitle: nil)
+    for index in samples.indices { samples[index].listeningPorts = [] }
     let group = AppGroup(
         id: "test", name: "Test", kind: .background, bundlePath: nil, runtime: nil,
-        mainPid: nil, processes: [member], metrics: Metrics(), project: nil
+        mainPid: nil, processes: samples.map { GroupedProcess(sample: $0, title: $0.name, subtitle: nil) }, metrics: Metrics(), project: nil
     )
-    return MCPSnapshot(system: SystemSnapshot(), groups: [group], ledger: ActivityLedger(), processCount: 1)
+    return MCPSnapshot(system: SystemSnapshot(), groups: [group], ledger: ActivityLedger(), processCount: samples.count)
 }
 
 private func listenOnAnyPort() throws -> (socket: Int32, port: UInt16) {
@@ -53,5 +53,16 @@ private func listenOnAnyPort() throws -> (socket: Int32, port: UInt16) {
         let found = try MCPReadTools.findProcesses(try snapshot(of: 1), arguments: ["port": 1])
         #expect(found["matches"] == 0)
         #expect(found["note"]?.string?.contains("can't check 1 process") == true)
+    }
+
+    @Test func doesNotCountAnEndedProcessAsUnchecked() throws {
+        let ended = Process()
+        ended.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        ended.arguments = ["60"]
+        try ended.run()
+        let state = try snapshot(of: ended.processIdentifier)
+        ended.terminate()
+        ended.waitUntilExit()
+        #expect(try MCPReadTools.findProcesses(state, arguments: ["port": 1])["note"] == nil)
     }
 }

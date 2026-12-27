@@ -19,7 +19,8 @@ enum ProcessResources {
         var unchecked = 0
         for sample in samples {
             let ports = listeningPorts(sample.pid)
-            if ports == nil { unchecked += 1 }
+            // One that has ended since the sample can't be read either, but it isn't holding anything.
+            if ports == nil, errno == EPERM { unchecked += 1 }
             if (ports ?? sample.listeningPorts).contains(port) { pids.insert(sample.pid) }
         }
         return (pids, unchecked)
