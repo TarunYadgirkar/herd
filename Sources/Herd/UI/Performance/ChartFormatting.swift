@@ -7,7 +7,7 @@ enum PerformanceFormat {
     static let missing = "–"
 
     static func bytes(_ value: Double) -> String {
-        Format.bytes(UInt64(max(value, 0)))
+        Format.bytes(value)
     }
 
     static func compactBytes(_ value: Double, suffix: String = "") -> String {
@@ -57,7 +57,7 @@ enum PerformanceFormat {
     }
 
     static func cpuTime(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
+        let total = Int(exactly: seconds.rounded()) ?? 0
         let hours = total / 3_600
         let minutes = (total % 3_600) / 60
         let secs = total % 60

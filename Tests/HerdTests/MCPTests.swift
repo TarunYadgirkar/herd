@@ -6,10 +6,10 @@ import Testing
 
 private func proc(
     _ pid: pid_t, name: String = "node", arguments: [String] = ["node"], cpu: Double = 0, memory: UInt64 = 10_485_760,
-    ports: [UInt16] = [], start: Date? = Date(timeIntervalSince1970: 1)
+    ports: [UInt16] = [], start: Date? = Date(timeIntervalSince1970: 1), uid: uid_t = getuid()
 ) -> ProcessSample {
     var sample = ProcessSample(
-        id: "\(pid)@1", pid: pid, ppid: 50, responsiblePid: 50, uid: getuid(), name: name, path: "/usr/local/bin/\(name)",
+        id: "\(pid)@1", pid: pid, ppid: 50, responsiblePid: 50, uid: uid, name: name, path: "/usr/local/bin/\(name)",
         arguments: arguments, startTime: start, cpuPercent: cpu, memoryBytes: memory, energyWatts: cpu / 100, diskReadBps: 0, diskWriteBps: 0,
         netInBps: 0, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
     )
@@ -79,6 +79,15 @@ private let server = group("vite", [proc(200, arguments: ["node", "vite", "--por
         let state = snapshot([secretive])
         #expect(try MCPReadTools.findProcesses(state, arguments: ["query": "sk-live"])["matches"] == 0)
         #expect(try MCPReadTools.findProcesses(state, arguments: ["query": "worker.js"])["matches"] == 1)
+
+        let titled = GroupedProcess(sample: proc(401), title: "npm exec shop --token FAKE1", subtitle: nil)
+        let npx = AppGroup(
+            id: "npx", name: "npx", kind: .background, bundlePath: nil, runtime: nil, mainPid: nil, processes: [titled, titled], metrics: Metrics(), project: nil
+        )
+        #expect(try MCPReadTools.findProcesses(snapshot([npx]), arguments: ["query": "fake"])["matches"] == 0)
+        let shown = try MCPReadTools.findProcesses(snapshot([npx]), arguments: ["query": "shop --token", "limit": 1])
+        #expect(shown["matches"] == 2)
+        #expect(shown["processes"] == [MCPReadTools.process(titled, app: "npx")])
     }
 
     @Test func aVagueNameNeverPicksAnApp() throws {
@@ -118,6 +127,82 @@ private let server = group("vite", [proc(200, arguments: ["node", "vite", "--por
         #expect(overview["top_cpu"] == [["name": "vite", "cpu_percent": 90], ["name": "Google Chrome", "cpu_percent": 40]])
     }
 
+    @Test func whatWasNotMeasuredIsNullRatherThanZero() throws {
+        var hidden = proc(1, name: "WindowServer", memory: 0)
+        hidden.isUnavailable = true
+        let row = MCPReadTools.process(GroupedProcess(sample: hidden, title: "WindowServer", subtitle: nil))
+        #expect(row["cpu_percent"] == .null)
+        #expect(row["memory_mb"] == .null)
+        #expect(row["power_watts"] == .null)
+        let app = MCPReadTools.app(group("WindowServer", [hidden]))
+        #expect(app["cpu_percent"] == .null)
+        #expect(app["memory_mb"] == .null)
+        #expect(app["disk_kb_per_s"] == .null)
+    }
+
+    @Test func whatTopCannotReportIsNullToo() {
+        var reported = proc(1, name: "kernel_task", cpu: 30)
+        reported.hasDetailedCounters = false
+        reported.energyWatts = 0
+        let app = MCPReadTools.app(group("kernel_task", [reported]))
+        #expect(app["cpu_percent"] == 30)
+        #expect(app["memory_mb"] == 10)
+        #expect(app["power_watts"] == .null)
+        #expect(app["disk_kb_per_s"] == .null)
+    }
+
+    // Without the helper, the graphics chip's share is all Herd knows of WindowServer's power.
+    @Test func aShareOfGraphicsPowerIsNotReportedAsAnAppsPower() throws {
+        var windowServer = proc(300, name: "WindowServer", uid: getuid() + 1)
+        windowServer.hasDetailedCounters = false
+        windowServer.energyWatts = 3
+        let state = snapshot([group("WindowServer", [windowServer]), chrome])
+        let top = try MCPReadTools.topApps(state, arguments: ["sort_by": "energy"])
+        #expect(top["apps"] == .array([chrome, state.groups[0]].map { MCPReadTools.app($0) }))
+        #expect(MCPReadTools.app(state.groups[0])["power_watts"] == .null)
+        #expect(top["not_measured"]?.string?.contains("Power and disk use of 1 macOS process ") == true)
+        windowServer.isPowerEstimated = true
+        #expect(MCPReadTools.app(group("WindowServer", [windowServer]))["power_watts"] == 3)
+    }
+
+    // nettop stops while no Herd window shows in Light mode, and top does when the helper is off.
+    @Test func aNoteSaysWhatIsNotMeasured() throws {
+        var state = snapshot([chrome, server])
+        #expect(try MCPReadTools.topApps(state, arguments: [:])["not_measured"] == .null)
+        #expect(try #require(MCPReadTools.appDetails(state, arguments: ["app": "vite"])["app"]?["network_kb_per_s"]) == 0)
+        state.measuresNetwork = false
+        let top = try MCPReadTools.topApps(state, arguments: ["sort_by": "network"])
+        #expect(top["apps"] == .array([chrome, server].map { MCPReadTools.app($0, measuresNetwork: false) }))
+        #expect(top["not_measured"]?.string?.contains("network by app") == true)
+        #expect(try MCPReadTools.appDetails(state, arguments: ["app": "vite"])["app"]?["network_kb_per_s"] == .null)
+
+        var root = proc(1, name: "kernel_task", memory: 0, uid: getuid() + 1)
+        root.isUnavailable = true
+        let hidden = snapshot([group("kernel_task", [root])])
+        for answer in [MCPReadTools.systemOverview(hidden, disk: nil), try MCPReadTools.findProcesses(hidden, arguments: ["query": "kernel"])] {
+            #expect(answer["not_measured"]?.string?.contains("CPU and memory of 1 macOS process ") == true)
+            #expect(answer["not_measured"]?.string?.contains("Power and disk use of 1 macOS process ") == true)
+        }
+        #expect(MCPReadTools.systemOverview(hidden, disk: nil)["top_cpu"] == [["name": "kernel_task", "cpu_percent": nil]])
+    }
+
+    // herd-mcp can open Herd and ask before a second reading exists.
+    @Test func theFirstReadingIsNotAnAnswer() throws {
+        func frame(elapsed: TimeInterval?, measuresNetwork: Bool = true) -> Frame {
+            Frame(date: Date(), elapsed: elapsed, system: SystemSnapshot(), groups: [server], processCount: 1, measuresNetwork: measuresNetwork)
+        }
+        #expect(MCPSnapshot(frame(elapsed: nil), ledger: ActivityLedger()) == nil)
+        #expect(try #require(MCPSnapshot(frame(elapsed: 1), ledger: ActivityLedger())).measuresNetwork)
+        #expect(try !#require(MCPSnapshot(frame(elapsed: 1, measuresNetwork: false), ledger: ActivityLedger())).measuresNetwork)
+    }
+
+    // A frame that doesn't say so must not turn into 0 KB/s for every app.
+    @Test func networkCountsAsUnmeasuredUnlessAFrameSaysOtherwise() throws {
+        let frame = Frame(date: Date(), elapsed: 1, system: SystemSnapshot(), groups: [server], processCount: 1)
+        let state = try #require(MCPSnapshot(frame, ledger: ActivityLedger()))
+        #expect(try MCPReadTools.appDetails(state, arguments: ["app": "vite"])["app"]?["network_kb_per_s"] == .null)
+    }
+
     @Test func historySeriesIsAveragedDownToAFewPoints() {
         #expect(MCPReportTools.series([1, 2, 3]) == [1, 2, 3])
         let long = MCPReportTools.series((0..<24).map(Double.init))
@@ -148,16 +233,70 @@ private let server = group("vite", [proc(200, arguments: ["node", "vite", "--por
         #expect(sleeper.terminationReason == .uncaughtSignal)
     }
 
-    @Test func neverActsOnHerdOrOnTheAppRunningTheAssistant() {
+    @Test func neverActsOnHerd() {
         let herd = group("Herd", bundle: "/Applications/Herd.app", [proc(7, name: "Herd"), proc(8, name: "herd-mcp")])
-        let terminal = group("Terminal", bundle: "/Applications/Terminal.app", [proc(50, name: "Terminal"), proc(60, name: "zsh")])
-        let state = snapshot([herd, terminal, chrome])
-        #expect(throws: MCPToolError.self) { try MCPActionTools.checkTarget(herd, action: .forceQuit, snapshot: state, caller: nil, selfPid: 7) }
-        // proc() gives every process parent 50, so a caller at pid 60 runs inside Terminal.
-        #expect(MCPActionTools.ancestors(of: 60, in: state) == [60, 50])
-        #expect(throws: MCPToolError.self) { try MCPActionTools.checkTarget(terminal, action: .suspend, snapshot: state, caller: 60, selfPid: 7) }
-        #expect(throws: Never.self) { try MCPActionTools.checkTarget(terminal, action: .quit, snapshot: state, caller: 60, selfPid: 7) }
-        #expect(throws: Never.self) { try MCPActionTools.checkTarget(chrome, action: .suspend, snapshot: state, caller: 60, selfPid: 7) }
+        #expect(throws: MCPToolError.self) { try MCPActionTools.checkTarget(herd, action: .forceQuit, caller: nil, selfPid: 7) }
+    }
+
+    @Test func findsTheAppsAnAssistantRunsInside() {
+        // herd-mcp 60 runs in shell 50 of Terminal 40. Tool 61's shell has exited, which leaves only the app responsible for it.
+        let parents: [pid_t: [pid_t]] = [60: [50, 40], 50: [40], 40: [1, 40], 61: [1, 40]]
+        #expect(MCPActionTools.ancestors(of: 60) { parents[$0] ?? [] } == [60, 50, 40])
+        #expect(MCPActionTools.ancestors(of: 61) { parents[$0] ?? [] } == [61, 40])
+    }
+
+    // On this Mac "Codex" once matched only "Codex Computer Use" while Codex itself was closed, and "Claude" the claude command.
+    @MainActor @Test(arguments: [("Codex", "Codex Computer Use"), ("Claude", "claude")])
+    func onlyAnExactNameOrIdCanBeActedOn(_ asked: String, _ running: String) throws {
+        let other = group(running, [proc(9_999_990, name: "helper")])
+        let state = snapshot([other, chrome])
+        for action in [ProcessAction.quit, .forceQuit, .suspend, .resume] {
+            let refusal = #expect(throws: MCPToolError.self) { try MCPActionTools.act(action, arguments: ["app": .string(asked)], snapshot: state) }
+            #expect(refusal?.message.contains("\(running) (id id:\(running))") == true)
+        }
+        #expect(try MCPReadTools.resolveApp(["app": .string(asked)], in: state.groups).id == other.id)
+        for name in [running, " \(running) ", other.id] {
+            #expect(try MCPReadTools.resolveApp(["app": .string(name)], in: state.groups, toAct: true).id == other.id)
+        }
+    }
+
+    @Test func aNameTwoAppsShareIsNeverActedOn() {
+        let groups = [group("Claude", [proc(1)]), group("claude", [proc(2)])]
+        for name in ["Claude", "claude", "CLAUDE"] {
+            #expect(throws: MCPToolError.self) { try MCPReadTools.resolve(name, in: groups, toAct: true) }
+        }
+    }
+
+    // herd-mcp run from an assistant's shell is always newer than Herd's last sample.
+    @Test func aCallerTooNewForTheSampleStillCantPauseItsOwnApp() throws {
+        let caller = Process()
+        caller.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        caller.arguments = ["60"]
+        try caller.run()
+        defer { caller.terminate() }
+        let host = group("Assistant", [proc(getpid(), name: "Assistant")])
+        let pid = caller.processIdentifier
+        #expect(throws: MCPToolError.self) { try MCPActionTools.checkTarget(host, action: .suspend, caller: pid, selfPid: 7) }
+        #expect(throws: Never.self) { try MCPActionTools.checkTarget(host, action: .quit, caller: pid, selfPid: 7) }
+        #expect(throws: Never.self) { try MCPActionTools.checkTarget(chrome, action: .suspend, caller: pid, selfPid: 7) }
+    }
+
+    // The shell that started it has exited, so its parent is launchd and only the responsible app leads back to the assistant.
+    @Test func aCallerWhoseShellHasExitedStillCantPauseItsOwnApp() throws {
+        let shell = Process()
+        let output = Pipe()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]
+        shell.standardOutput = output
+        try shell.run()
+        shell.waitUntilExit()
+        let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let caller = try #require(pid_t(printed.trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { kill(caller, SIGKILL) }
+        #expect(KernelProcessList.process(caller)?.ppid == 1)
+        let host = group("Assistant", [proc(ProcessIntrospection.responsiblePid(getpid()), name: "Assistant")])
+        #expect(throws: MCPToolError.self) { try MCPActionTools.checkTarget(host, action: .suspend, caller: caller, selfPid: 7) }
+        #expect(throws: Never.self) { try MCPActionTools.checkTarget(chrome, action: .suspend, caller: caller, selfPid: 7) }
     }
 
     @Test func aProcessWithNoStartTimeIsLeftAlone() {
