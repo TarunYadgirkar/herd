@@ -304,22 +304,31 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         #expect(leftovers([orphan], others: [tunnel], listening: [101]).isEmpty)
     }
 
-    @Test func seesUnixAndTCPListeners() async throws {
-        let socket = FileManager.default.temporaryDirectory.appending(path: "herd-\(UUID().uuidString.prefix(8)).sock").path
-        defer { try? FileManager.default.removeItem(atPath: socket) }
-        for (arguments, expected) in [(["-lU", socket], true), (["-l", "127.0.0.1", "0"], true), (["-u", "-l", "127.0.0.1", "0"], false)] {
-            let child = Process()
-            child.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-            child.arguments = arguments
-            try child.run()
-            defer { child.terminate() }
-            var isListening = false
-            for _ in 0..<50 where !isListening {
-                try await Task.sleep(for: .milliseconds(20))
-                isListening = ProcessIntrospection.isListening(child.processIdentifier)
-            }
-            #expect(isListening == expected, "\(arguments)")
+    private static let socketPath = FileManager.default.temporaryDirectory.appending(path: "herd-\(UUID().uuidString.prefix(8)).sock").path
+    private static let udpPort = Int.random(in: 20_000..<49_000)
+
+    @Test(arguments: [
+        ("nc", ["-lU", socketPath], true), ("nc", ["-l", "127.0.0.1", "0"], true), ("nc", ["-u", "-l", "127.0.0.1", "\(udpPort)"], true),
+        ("nc", ["-u", "-l", "127.0.0.1", "0"], false), ("nc", ["-u", "-p", "\(udpPort + 1)", "127.0.0.1", "9"], false),
+        ("perl", ["-MSocket", "-e", "socket(S, PF_INET, SOCK_DGRAM, 0); send(S, 'x', 0, sockaddr_in(9, INADDR_LOOPBACK)); sleep 30"], false),
+    ])
+    func tellsListenersFromClients(tool: String, arguments: [String], expected: Bool) async throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/\(tool)")
+        child.arguments = arguments
+        child.standardInput = Pipe()
+        try child.run()
+        defer {
+            child.terminate()
+            try? FileManager.default.removeItem(atPath: Self.socketPath)
         }
+        var isListening = false
+        for _ in 0..<50 where !isListening {
+            try await Task.sleep(for: .milliseconds(20))
+            isListening = ProcessIntrospection.isListening(child.processIdentifier)
+        }
+        #expect(child.isRunning)
+        #expect(isListening == expected)
     }
 
     // macOS makes a debugged process the child of its debugger, so a script debugged by its own child is also its own ancestor.

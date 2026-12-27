@@ -26,12 +26,23 @@ enum ProcessIntrospection {
 
     // Unix sockets count as well as ports, because a helper in the background often serves later sessions through one.
     static func isListening(_ pid: pid_t) -> Bool {
-        openDescriptors(pid).contains { fd in
-            guard fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return false }
+        sockets(pid).contains { Int32($0.soi_options) & SO_ACCEPTCONN != 0 || isUDPServer($0) }
+    }
+
+    // UDP has no listening state. A server picks its own port and has no peer; macOS picks the port of an ordinary client.
+    private static func isUDPServer(_ socket: socket_info) -> Bool {
+        guard socket.soi_protocol == IPPROTO_UDP, socket.soi_kind == SOCKINFO_IN else { return false }
+        let udp = socket.soi_proto.pri_in
+        return udp.insi_lport != 0 && udp.insi_fport == 0 && Int32(bitPattern: udp.insi_flags) & INP_ANONPORT == 0
+    }
+
+    private static func sockets(_ pid: pid_t) -> some Sequence<socket_info> {
+        openDescriptors(pid).lazy.compactMap { fd in
+            guard fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return nil }
             var info = socket_fdinfo()
             let infoSize = Int32(MemoryLayout<socket_fdinfo>.size)
-            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, infoSize) == infoSize else { return false }
-            return Int32(info.psi.soi_options) & SO_ACCEPTCONN != 0
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, infoSize) == infoSize else { return nil }
+            return info.psi
         }
     }
 
