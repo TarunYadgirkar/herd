@@ -1,4 +1,4 @@
-import Darwin
+import AppKit
 import Foundation
 import Testing
 @testable import Herd
@@ -7,10 +7,20 @@ import Testing
 final class Sleeper {
     private let process = Process()
 
-    init() throws {
-        process.executableURL = URL(filePath: "/bin/sleep")
-        process.arguments = ["60"]
+    init(_ executable: String = "/bin/sleep", _ arguments: [String] = ["60"]) throws {
+        process.executableURL = URL(filePath: executable)
+        process.arguments = arguments
         try process.run()
+    }
+
+    // A program macOS counts as an app although it has no bundle. It has no window and no Dock icon.
+    static func unbundledApp() throws -> Sleeper {
+        let script = "ObjC.import('AppKit'); $.NSApplication.sharedApplication.setActivationPolicy(1); $.NSApp.run"
+        let app = try Sleeper("/usr/bin/osascript", ["-l", "JavaScript", "-e", script])
+        let deadline = Date().addingTimeInterval(10)
+        while NSRunningApplication(processIdentifier: app.pid)?.activationPolicy != .accessory, Date() < deadline { usleep(10_000) }
+        try #require(NSRunningApplication(processIdentifier: app.pid)?.activationPolicy == .accessory)
+        return app
     }
 
     deinit {
@@ -46,10 +56,10 @@ extension ProcessSample {
 }
 
 extension AppGroup {
-    static func fixture(_ id: String, bundle: String? = nil, project: String? = nil, main: pid_t? = nil, _ members: [(ProcessSample, String)]) -> AppGroup {
+    static func fixture(_ id: String, bundle: String? = nil, project: String? = nil, runtime: Runtime? = nil, main: pid_t? = nil, _ members: [(ProcessSample, String)]) -> AppGroup {
         let processes = members.map { GroupedProcess(sample: $0.0, title: $0.1, subtitle: nil) }
         return AppGroup(
-            id: id, name: id, kind: bundle == nil ? .background : .apps, bundlePath: bundle, runtime: project == nil ? nil : .node,
+            id: id, name: id, kind: bundle == nil ? .background : .apps, bundlePath: bundle, runtime: project == nil ? runtime : .node,
             mainPid: main, processes: processes, metrics: processes.reduce(Metrics()) { $0 + Metrics($1.sample) }, project: project
         )
     }

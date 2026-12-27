@@ -68,6 +68,65 @@ import Testing
         #expect(!server.isStopped)
     }
 
+    // Tools started by different sessions share one group, so Herd can't tell which of them are still needed.
+    @Test func quittingSeveralUnrelatedProcessesAsksFirst() throws {
+        let mixed = AppGroup.fixture("Node (via Claude)", runtime: .node, project.processes.map { ($0.sample, $0.title) })
+        store.show([mixed])
+        let whole = try #require(TableRowBuilder.rows(for: [mixed], query: "").first)
+        let searched = try #require(TableRowBuilder.rows(for: [mixed], query: "jest").first)
+        for row in [try #require(whole.children?.first { $0.role == .cluster }), searched] {
+            actions.pending = nil
+            actions.request(.quit, on: row)
+            let pending = try #require(actions.pending)
+            #expect(workers.allSatisfy { pending.message.contains("jest (\($0.pid))") })
+            #expect(!pending.message.contains("\(server.pid)"))
+        }
+        #expect(workers.allSatisfy { !$0.exits(within: 0.3) })
+        actions.confirm()
+        #expect(workers.allSatisfy { $0.exits(within: 2) })
+        #expect(!server.exits(within: 0.3))
+    }
+
+    @Test func quittingOneCopyOfAProgramWithoutABundleQuitsThatCopy() throws {
+        let copies = try [Sleeper.unbundledApp(), Sleeper.unbundledApp()]
+        let main = try #require(copies.min { $0.pid < $1.pid })
+        let other = try #require(copies.max { $0.pid < $1.pid })
+        let group = AppGroup.fixture("viewer", main: main.pid, try copies.map { (try $0.sample(name: "viewer"), "viewer") })
+        store.show([group])
+        #expect(ProcessActions.hasRunningApp(group))
+        let row = try #require(TableRowBuilder.rows(for: [group], query: "").first?.children?.first { $0.pid == main.pid })
+        actions.request(.quit, on: row)
+        #expect(main.exits(within: 2))
+        #expect(!other.exits(within: 0.3))
+    }
+
+    @Test func aWorkerRestartedWhileForceQuitAsksIsEndedToo() throws {
+        store.show([part([server, workers[0]])])
+        actions.request(.forceQuit, on: try row(of: [server, workers[0]]))
+        store.show([part([server, workers[1]])])
+        actions.confirm()
+        #expect(server.exits(within: 2))
+        #expect(workers[1].exits(within: 2))
+    }
+
+    // The table can hold a row for a few seconds after a newer reading arrives.
+    @Test func quittingFromARowOneUpdateBehindReachesTheWholeProject() throws {
+        let behind = try row(of: [server])
+        store.show([part([server, workers[1]])])
+        actions.request(.quit, on: behind)
+        #expect(server.exits(within: 2))
+        #expect(workers[1].exits(within: 2))
+    }
+
+    private func part(_ members: [Sleeper]) -> AppGroup {
+        let pids = members.map(\.pid)
+        return .fixture("shop", project: "/Users/x/shop", project.processes.filter { pids.contains($0.sample.pid) }.map { ($0.sample, $0.title) })
+    }
+
+    private func row(of members: [Sleeper]) throws -> TableRowItem {
+        try #require(TableRowBuilder.rows(for: [part(members)], query: "").first)
+    }
+
     @Test func aRowStandsForTheProcessesItShows() throws {
         #expect(try Set(stack().members.map(\.sample.pid)) == Set(workers.map(\.pid)))
         #expect(try row(query: "vite").members.map(\.sample.pid) == [server.pid])

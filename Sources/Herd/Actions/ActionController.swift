@@ -10,10 +10,13 @@ struct PendingAction: Identifiable {
 
     let action: ProcessAction
     let target: Target
+    // Set when the group came from a paused window, which can be minutes old.
+    var isFromPausedWindow = false
 
-    init(action: ProcessAction, group: AppGroup) {
+    init(action: ProcessAction, group: AppGroup, isFromPausedWindow: Bool = false) {
         self.action = action
         target = .group(group)
+        self.isFromPausedWindow = isFromPausedWindow
     }
 
     init(action: ProcessAction, process: ProcessSample, groupName: String) {
@@ -104,7 +107,7 @@ final class ActionController {
             show(Self.refusal(action, group))
             return
         }
-        ask(PendingAction(action: action, group: group))
+        ask(PendingAction(action: action, group: group, isFromPausedWindow: store.isPaused))
     }
 
     func request(_ action: ProcessAction, on sample: ProcessSample, groupName: String) {
@@ -115,13 +118,13 @@ final class ActionController {
         ask(PendingAction(action: action, process: sample, groupName: groupName))
     }
 
-    func request(_ action: ProcessAction, on items: [LabeledProcess], title: String) {
+    func request(_ action: ProcessAction, on items: [LabeledProcess], title: String, confirmsQuit: Bool = false) {
         let allowed = items.filter { !ProcessActions.isProtected($0.sample, for: action) }
         guard !allowed.isEmpty else {
             show("\(title) keeps macOS running, so Herd won't \(action.title.lowercased()) it.")
             return
         }
-        ask(PendingAction(action: action, processes: allowed, title: title))
+        ask(PendingAction(action: action, processes: allowed, title: title), confirmsQuit: confirmsQuit)
     }
 
     // A stack, or what a search left of a project, stands for only the processes it shows.
@@ -134,13 +137,14 @@ final class ActionController {
             request(action, on: part[0].sample, groupName: row.group.name)
         } else {
             let items = part.map { LabeledProcess(sample: $0.sample, label: $0.title) }
-            request(action, on: items, title: "\(part.count) \(row.title) processes")
+            // In a group that mixes unrelated work, several processes can belong to different open sessions.
+            request(action, on: items, title: "\(part.count) \(row.title) processes", confirmsQuit: !row.group.isSafeQuitTarget)
         }
     }
 
     // An app's Quit command goes to its main process alone and lets it save first, which a signal doesn't.
     private func quitsAsApp(_ action: ProcessAction, _ part: [GroupedProcess], of group: AppGroup) -> Bool {
-        action == .quit && part.contains { $0.sample.pid == group.mainPid } && ProcessActions.hasRunningApp(group)
+        action == .quit && group.isSafeQuitTarget && part.contains { $0.sample.pid == group.mainPid } && ProcessActions.hasRunningApp(group)
     }
 
     func confirm() {
@@ -178,8 +182,8 @@ final class ActionController {
 
     // Quit only asks a program to exit and apps still prompt to save, so it runs at once.
     // Force Quit and Suspend can lose work, so they still confirm.
-    private func ask(_ pending: PendingAction) {
-        if pending.action == .resume || pending.action == .quit {
+    private func ask(_ pending: PendingAction, confirmsQuit: Bool = false) {
+        if pending.action == .resume || (pending.action == .quit && !confirmsQuit) {
             run(pending)
         } else {
             self.pending = pending
@@ -192,16 +196,17 @@ final class ActionController {
         case .group(let snapshot):
             let shown = Set(snapshot.processes.map(\.id))
             let current = store.liveGroup(id: snapshot.id)
-            let survivors = current?.processes.map(\.sample).filter { shown.contains($0.id) } ?? []
+            let survivors = current?.processes.map(\.sample).filter { !pending.isFromPausedWindow || shown.contains($0.id) } ?? []
             guard let current, !survivors.isEmpty else {
                 show("\(snapshot.name) has already exited.")
                 return
             }
-            // A paused window can be minutes old. An app still running acts as a whole, but anything started since in a project
-            // was never on the row, so it is left alone.
+            // An app still running since the pause acts as a whole, but anything started since in a project was never on the row,
+            // so it is left alone.
             let isSameApp = current.bundlePath != nil && survivors.contains { $0.pid == snapshot.mainPid }
             guard isSameApp || survivors.count == current.processes.count else {
-                show(ProcessActions.perform(pending.action, on: survivors).message(for: pending.action, name: snapshot.name))
+                let name = "\(survivors.count) \(snapshot.name) \(survivors.count == 1 ? "process" : "processes")"
+                show(ProcessActions.perform(pending.action, on: survivors).message(for: pending.action, name: name))
                 return
             }
             guard ProcessActions.canAct(on: current, action: pending.action) else {

@@ -141,6 +141,18 @@ import Testing
         actions.request(.quit, on: try pausedRow())
         #expect(old.exits(within: 2))
         #expect(!new.exits(within: 0.3))
+        #expect(actions.toast == "Asked 1 shop process to quit")
+    }
+
+    // The menu bar list stays live, so what it names is the project as it runs now.
+    @Test func theMenuBarStillEndsTheWholeProjectWhileTheWindowIsPaused() throws {
+        store.show([try project([old])])
+        store.isPaused = true
+        let asked = try #require(store.liveGroups.first)
+        store.show([try project([old, new])])
+        actions.runConfirmed(.forceQuit, on: asked)
+        #expect(old.exits(within: 2))
+        #expect(new.exits(within: 2))
     }
 
     @Test func quittingAnAppThatWasReopenedSinceThePauseDoesNothing() throws {
