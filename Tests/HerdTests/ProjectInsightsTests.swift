@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HerdMCPKit
 import Testing
 @testable import Herd
 
@@ -36,8 +37,9 @@ private func titled(_ samples: [ProcessSample]) -> [(ProcessSample, String)] {
 
 private let claude = group("bundle:claude", bundle: "/Applications/Claude.app", name: "Claude", [(proc(claudePid, ppid: 1, responsible: claudePid, name: "Claude"), "Claude")])
 
-private func report(_ groups: [AppGroup], ledger: ActivityLedger = ActivityLedger()) -> ProjectReport {
-    ProjectInsights.report(groups: [claude] + groups, ledger: ledger, selfPid: herdPid)
+// The pids here are made up, so nothing may ask macOS about them.
+private func report(_ groups: [AppGroup], ledger: ActivityLedger = ActivityLedger(), listening: Set<pid_t> = []) -> ProjectReport {
+    ProjectInsights.report(groups: [claude] + groups, ledger: ledger, selfPid: herdPid, isListening: listening.contains)
 }
 
 private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSince1970: 100_000)) -> ActivityLedger {
@@ -182,13 +184,13 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         (proc(604, ppid: 1, responsible: 999, name: "launchd"), "context7-mcp"),
     ])
 
-    @Test func stopsLongIdleOrphansAndCopiesOnly() throws {
+    @Test func stopsLongIdleOrphansOnly() throws {
         let result = report([copies], ledger: ledger(idle: [600: 31.0 * 60, 601: 10.0 * 60, 602: 31.0 * 60, 603: 7_200, 604: 7_200]))
         let set = try #require(result.duplicates.first)
         let safe = Set(set.copies.filter(\.isSafeToStop).map(\.root.pid))
-        #expect(safe == [600, 602])
-        #expect(result.leftovers.map(\.root.pid).sorted() == [600, 602])
-        #expect(result.reclaimableMemory == 20_000_000)
+        #expect(safe == [602])
+        #expect(result.leftovers.map(\.root.pid) == [602])
+        #expect(result.reclaimableMemory == 10_000_000)
     }
 
     @Test func neverOffersHerdsOwnOrProtectedProcesses() throws {
@@ -219,7 +221,6 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         (proc($0, ppid: 1, responsible: $0, name: "claude"), "claude")
     })
 
-    // Each server starts well after the one before it, so nothing here is kept only for having started together.
     private func npxServer(_ pid: pid_t, session: pid_t, responsible: pid_t, wrapper: [String], bin: String) -> [ProcessSample] {
         let start = Date(timeIntervalSince1970: Double(pid) * 100)
         let script = "/Users/x/.npm/_npx/\(bin)/node_modules/.bin/\(bin)"
@@ -229,13 +230,17 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         ]
     }
 
-    private func nodeReport(_ samples: [ProcessSample], idle: TimeInterval = hours, others: [AppGroup] = []) -> ProjectReport {
+    private func nodeReport(
+        _ samples: [ProcessSample], idle: TimeInterval = hours, others: [AppGroup] = [], listening: Set<pid_t> = []
+    ) -> ProjectReport {
         let quiet = Dictionary(uniqueKeysWithValues: samples.map { ($0.pid, idle) })
-        return report([Self.sessions, group("runtime:Node.js", titled(samples))] + others, ledger: ledger(idle: quiet))
+        return report([Self.sessions, group("runtime:Node.js", titled(samples))] + others, ledger: ledger(idle: quiet), listening: listening)
     }
 
-    private func leftovers(_ samples: [ProcessSample], idle: TimeInterval = hours, others: [AppGroup] = []) -> [pid_t] {
-        nodeReport(samples, idle: idle, others: others).leftovers.map(\.root.pid)
+    private func leftovers(
+        _ samples: [ProcessSample], idle: TimeInterval = hours, others: [AppGroup] = [], listening: Set<pid_t> = []
+    ) -> [pid_t] {
+        nodeReport(samples, idle: idle, others: others, listening: listening).leftovers.map(\.root.pid)
     }
 
     @Test(arguments: 0..<3) func keepsDifferentNpxServersOfOneSession(stage: Int) {
@@ -262,16 +267,12 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         #expect(leftovers([proc(100, arguments: ["npm", "", ""]), proc(200, arguments: ["npm", "", ""], start: Date(timeIntervalSince1970: 500))]).isEmpty)
     }
 
-    @Test func offersOnlyTheOlderOfTwoIdenticalCopies() {
-        #expect(leftovers([proc(100), proc(200, start: Date(timeIntervalSince1970: 500))]) == [100])
+    // One server set up for two accounts differs only in its environment, and either one can restart long after the other.
+    @Test func keepsIdenticalCopiesWhileTheirSessionRuns() {
+        #expect(leftovers([proc(100), proc(200, start: Date(timeIntervalSince1970: 900))]).isEmpty)
         let (package, bin) = Self.packages[0]
         let twice = [100, 200].flatMap { npxServer($0, session: 60, responsible: 60, wrapper: Self.npxStages[2](package), bin: bin) }
-        #expect(leftovers(twice) == [100])
-    }
-
-    // One server set up for two accounts differs only in its environment, and both copies start with the session.
-    @Test func keepsIdenticalCopiesStartedTogether() {
-        #expect(leftovers([proc(100), proc(200, start: Date(timeIntervalSince1970: 3))]).isEmpty)
+        #expect(leftovers(twice).isEmpty)
     }
 
     @Test func keepsProgramsThatOnlyShareAFileName() {
@@ -294,11 +295,62 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         #expect(leftovers([proc(100, ppid: 1, responsible: 999), proc(101, ppid: 100, responsible: 999, ports: [3000])]).isEmpty)
     }
 
+    // A tick reads only the TCP ports of dev tools, so a Unix socket or a helper such as ssh shows no ports.
+    @Test func keepsAnOrphanWithASocketTheSamplerDoesNotRead() {
+        let orphan = proc(100, ppid: 1, responsible: 999)
+        let tunnel = group("proc:ssh", [(proc(101, ppid: 100, responsible: 999, name: "ssh"), "ssh")])
+        #expect(leftovers([orphan], others: [tunnel]) == [100])
+        #expect(leftovers([orphan], others: [tunnel], listening: [100]).isEmpty)
+        #expect(leftovers([orphan], others: [tunnel], listening: [101]).isEmpty)
+    }
+
+    @Test func seesUnixAndTCPListeners() async throws {
+        let socket = FileManager.default.temporaryDirectory.appending(path: "herd-\(UUID().uuidString.prefix(8)).sock").path
+        defer { try? FileManager.default.removeItem(atPath: socket) }
+        for (arguments, expected) in [(["-lU", socket], true), (["-l", "127.0.0.1", "0"], true), (["-u", "-l", "127.0.0.1", "0"], false)] {
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+            child.arguments = arguments
+            try child.run()
+            defer { child.terminate() }
+            var isListening = false
+            for _ in 0..<50 where !isListening {
+                try await Task.sleep(for: .milliseconds(20))
+                isListening = ProcessIntrospection.isListening(child.processIdentifier)
+            }
+            #expect(isListening == expected, "\(arguments)")
+        }
+    }
+
     @Test func offersAnOrphanOnlyOnceItHasBeenIdle() {
         let orphan = proc(100, ppid: 1, responsible: 999)
         #expect(leftovers([orphan], idle: 0).isEmpty)
         #expect(leftovers([orphan], idle: 29 * 60).isEmpty)
         #expect(leftovers([orphan], idle: 30 * 60) == [100])
+    }
+
+    @Test func tellsAssistantsWhyACopyIsKept() throws {
+        // Above the highest pid macOS hands out, because an assistant's report asks macOS about each orphan.
+        let base: pid_t = 3_000_000
+        let samples = [
+            proc(base), proc(base + 1, start: Date(timeIntervalSince1970: 500)),
+            proc(base + 2, ppid: 1, responsible: 999), proc(base + 3, ppid: 1, responsible: 999, ports: [3000]),
+        ]
+        let quiet: [pid_t: TimeInterval] = [base: Self.hours, base + 1: Self.hours, base + 2: 0, base + 3: Self.hours]
+        let snapshot = MCPSnapshot(
+            system: SystemSnapshot(), groups: [claude, group("runtime:Node.js", titled(samples))], ledger: ledger(idle: quiet), processCount: 5
+        )
+        guard case .array(let sets)? = MCPReportTools.devProjects(snapshot)["duplicates"], case .array(let copies)? = sets.first?["copies"] else {
+            Issue.record("no copies")
+            return
+        }
+        let reasons = Dictionary(uniqueKeysWithValues: copies.map { ($0["pid"]?.int ?? 0, $0["why"]?.string) })
+        #expect(reasons[Int(base)] == "A session may still use it.")
+        #expect(reasons[Int(base + 1)] == "A session may still use it.")
+        #expect(reasons[Int(base + 2)] == "The app that started it has quit, but it has not been idle for 30 minutes.")
+        #expect(reasons[Int(base + 3)] == "It is waiting for connections, so something may still use it.")
+        #expect(copies.allSatisfy { $0["safe_to_stop"] == false })
+        #expect(try MCPActionTools.stopLeftovers(snapshot: snapshot)["message"]?.string == "Nothing is safe to stop right now.")
     }
 
     // tmux and the shells in it keep running after the terminal that opened them quits.

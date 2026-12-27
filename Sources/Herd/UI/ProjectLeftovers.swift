@@ -39,7 +39,7 @@ struct LeftoversSection: View {
         }
         .controlSize(.small)
         .disabled(leftovers.isEmpty)
-        .help(leftovers.isEmpty ? "Nothing is safe to stop right now" : "Quit extra copies and tools whose app has quit, once idle for 30 minutes")
+        .help(leftovers.isEmpty ? "Nothing is safe to stop right now" : "Quit tools whose app has quit, once idle for 30 minutes")
     }
 
     private var grid: some View {

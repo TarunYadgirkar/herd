@@ -24,14 +24,29 @@ enum ProcessIntrospection {
         return responsible > 0 ? responsible : pid
     }
 
-    static func openFilePaths(_ pid: pid_t) -> [String] {
+    // Unix sockets count as well as ports, because a helper in the background often serves later sessions through one.
+    static func isListening(_ pid: pid_t) -> Bool {
+        openDescriptors(pid).contains { fd in
+            guard fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return false }
+            var info = socket_fdinfo()
+            let infoSize = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, infoSize) == infoSize else { return false }
+            return Int32(info.psi.soi_options) & SO_ACCEPTCONN != 0
+        }
+    }
+
+    private static func openDescriptors(_ pid: pid_t) -> ArraySlice<proc_fdinfo> {
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard size > 0 else { return [] }
         let stride = MemoryLayout<proc_fdinfo>.stride
         var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / stride)
         let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, size)
         guard filled > 0 else { return [] }
-        return fds.prefix(Int(filled) / stride).compactMap { fd in
+        return fds.prefix(Int(filled) / stride)
+    }
+
+    static func openFilePaths(_ pid: pid_t) -> [String] {
+        openDescriptors(pid).compactMap { fd in
             guard fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) else { return nil }
             var info = vnode_fdinfowithpath()
             let infoSize = Int32(MemoryLayout<vnode_fdinfowithpath>.size)

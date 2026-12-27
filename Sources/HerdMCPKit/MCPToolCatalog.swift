@@ -177,8 +177,8 @@ public enum MCPToolCatalog {
         ),
         MCPTool(
             "stop_leftovers", "Stop leftovers",
-            "Quit every leftover dev_projects marks safe to stop: tools whose launcher quit, and idle extra copies inside one session. "
-                + "Copies an open session still uses are kept. Call dev_projects first to see what would stop.",
+            "Quit every leftover dev_projects marks safe to stop: tools whose launcher quit, once idle for 30 minutes. "
+                + "Copies an open session may still use are kept. Call dev_projects first to see what would stop.",
             effect: .destructive
         ),
     ]

@@ -113,24 +113,23 @@ private func makeProject(_ root: URL, marker: String) throws {
         )
         return ProcessCopy(
             title: "playwright-mcp", key: "playwright-mcp", members: [LabeledProcess(sample: process, label: "playwright-mcp")],
-            groupID: "runtime:Node.js", projectName: nil, launcher: nil, idle: idle, isOrphan: orphan, isProtected: false,
-            command: process.arguments
+            groupID: "runtime:Node.js", projectName: nil, launcher: nil, idle: idle, isOrphan: orphan, isProtected: false
         )
     }
 
-    @Test func neverOffersALiveSessionsNewestCopy() throws {
+    @Test func neverOffersALiveSessionsCopies() throws {
         let hour: TimeInterval = 3_600
         let sets = ProjectInsights.duplicates(in: [
             copy(pid: 1001, session: 500, started: 10, idle: hour),
-            copy(pid: 1002, session: 500, started: 200, idle: hour),
-            copy(pid: 1003, session: 600, started: 300, idle: hour),
-            copy(pid: 1004, session: 1, started: 400, idle: hour, orphan: true),
-            copy(pid: 1005, session: 1, started: 500, idle: 0, orphan: true),
-            copy(pid: 1006, session: 700, started: 600, idle: hour, orphan: true),
+            copy(pid: 1002, session: 500, started: 20, idle: hour),
+            copy(pid: 1003, session: 600, started: 30, idle: hour),
+            copy(pid: 1004, session: 1, started: 40, idle: hour, orphan: true),
+            copy(pid: 1005, session: 1, started: 50, idle: 0, orphan: true),
+            copy(pid: 1006, session: 700, started: 60, idle: hour, orphan: true),
         ])
         let copies = try #require(sets.first).copies
         let safe = Set(copies.filter { $0.isSafeToStop }.map(\.root.pid))
-        #expect(safe == [1001, 1004])
+        #expect(safe == [1004])
     }
 }
 
