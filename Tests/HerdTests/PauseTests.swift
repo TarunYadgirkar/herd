@@ -116,6 +116,22 @@ import Testing
         #expect(closes == 1)
     }
 
+    @Test(arguments: [true, false]) func aWindowClosedAndShownAgainAtOnceCountsAsVisible(isShownAgain: Bool) async throws {
+        _ = NSApplication.shared
+        var visible: Bool?
+        let window = UncoveredWindow(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Color.clear.background(WindowVisibilityReader { visible = $0 }))
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(visible == true)
+        window.close()
+        #expect(visible == false)
+        window.isShown = isShownAgain
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(visible == isShownAgain)
+    }
+
     @Test func closingTheMainWindowResumesIt() {
         show(cpu: 10, after: 0)
         store.isMainWindowOpen = true
@@ -137,6 +153,13 @@ import Testing
         for tick in 1...100 { show(cpu: 200, after: Double(tick) * 2) }
         #expect(store.alerts.recent.contains { $0.key == "cpu:bundle:editor" })
     }
+}
+
+// A window macOS never reports as covered, whatever is on the screen the test runs on.
+private final class UncoveredWindow: NSWindow {
+    var isShown = true
+    override var isVisible: Bool { isShown }
+    override var occlusionState: NSWindow.OcclusionState { .visible }
 }
 
 // A paused window can show rows whose processes ended long ago.
