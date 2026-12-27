@@ -3,6 +3,15 @@ import Foundation
 import Testing
 @testable import Herd
 
+extension FileHandle {
+    // Read away from Swift's few shared threads: Herd's reply to the program being read needs one of them.
+    func everythingWritten() async -> Data {
+        await withCheckedContinuation { done in
+            DispatchQueue.global().async { done.resume(returning: self.readDataToEndOfFile()) }
+        }
+    }
+}
+
 // A real process, so a test can see which ones an action reached.
 final class Sleeper {
     private let process = Process()

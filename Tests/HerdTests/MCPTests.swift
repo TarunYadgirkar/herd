@@ -414,7 +414,7 @@ private final class BundleMarker {}
     }
 
     // Runs the real herd-mcp against a real socket, so the whole path an assistant uses is covered apart from the samplers.
-    @Test func anAssistantCanListAndCallToolsOverStdio() throws {
+    @Test func anAssistantCanListAndCallToolsOverStdio() async throws {
         let tool = try #require(Self.toolPath())
         let folder = "/tmp/herd-mcp-\(getpid())"
         let path = "\(folder)/s.sock"
@@ -450,7 +450,7 @@ private final class BundleMarker {}
         ]
         input.fileHandleForWriting.write(Data((requests.joined(separator: "\n") + "\n").utf8))
         try input.fileHandleForWriting.close()
-        let lines = output.fileHandleForReading.readDataToEndOfFile().split(separator: UInt8(ascii: "\n"))
+        let lines = await output.fileHandleForReading.everythingWritten().split(separator: UInt8(ascii: "\n"))
         process.waitUntilExit()
         let replies = try lines.map { try JSONDecoder().decode(JSONValue.self, from: Data($0)) }
 
@@ -469,7 +469,7 @@ private final class BundleMarker {}
     }
 
     // The same binary answers a script: one tool call from the arguments, JSON on stdout, and a usage mistake exits 2.
-    @Test func aScriptCanCallAToolFromTheCommandLine() throws {
+    @Test func aScriptCanCallAToolFromTheCommandLine() async throws {
         let tool = try #require(Self.toolPath())
         let folder = "/tmp/herd-cli-\(getpid())"
         let path = "\(folder)/s.sock"
@@ -483,7 +483,7 @@ private final class BundleMarker {}
         socketServer.configure(isEnabled: true)
         defer { socketServer.configure(isEnabled: false) }
 
-        func run(_ arguments: [String]) throws -> (status: Int32, output: String) {
+        func run(_ arguments: [String]) async throws -> (status: Int32, output: String) {
             let process = Process()
             let output = Pipe()
             process.executableURL = URL(fileURLWithPath: tool)
@@ -492,16 +492,17 @@ private final class BundleMarker {}
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
             try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
+            let data = await output.fileHandleForReading.everythingWritten()
             process.waitUntilExit()
             return (process.terminationStatus, String(decoding: data, as: UTF8.self))
         }
 
-        let found = try run(["find_processes", "--pid", "200"])
+        let found = try await run(["find_processes", "--pid", "200"])
         #expect(found.status == 0)
         #expect(found.output.contains("\"pid\":200"))
-        #expect(try run(["rm_rf"]).status == 2)
-        let help = try run(["help"])
+        let unknown = try await run(["rm_rf"])
+        #expect(unknown.status == 2)
+        let help = try await run(["help"])
         #expect(help.status == 0 && help.output.contains("top_apps"))
     }
 }

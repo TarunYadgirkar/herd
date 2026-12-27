@@ -356,7 +356,7 @@ private func ledger(idle: [pid_t: TimeInterval], networkMeasured: TimeInterval =
     @Test(arguments: [
         ("nc", ["-lU", socketPath], true), ("nc", ["-l", "127.0.0.1", "0"], true), ("nc", ["-u", "-l", "127.0.0.1", "\(udpPort)"], true),
         ("nc", ["-u", "-l", "127.0.0.1", "0"], false), ("nc", ["-u", "-p", "\(udpPort + 1)", "127.0.0.1", "9"], false),
-        ("perl", ["-MSocket", "-e", "socket(S, PF_INET, SOCK_DGRAM, 0); send(S, 'x', 0, sockaddr_in(9, INADDR_LOOPBACK)); sleep 30"], false),
+        ("perl", ["-MSocket", "-e", "socket(S, PF_INET, SOCK_DGRAM, 0); send(S, 'x', 0, sockaddr_in(9, INADDR_LOOPBACK)); <STDIN>"], false),
     ])
     func tellsListenersFromClients(tool: String, arguments: [String], expected: Bool) async throws {
         let child = Process()
