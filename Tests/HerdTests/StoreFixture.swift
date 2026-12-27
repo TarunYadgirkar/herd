@@ -18,8 +18,10 @@ final class Sleeper {
         let script = "ObjC.import('AppKit'); $.NSApplication.sharedApplication.setActivationPolicy(1); $.NSApp.run"
         let app = try Sleeper("/usr/bin/osascript", ["-l", "JavaScript", "-e", script])
         let deadline = Date().addingTimeInterval(10)
-        while NSRunningApplication(processIdentifier: app.pid)?.activationPolicy != .accessory, Date() < deadline { usleep(10_000) }
-        try #require(NSRunningApplication(processIdentifier: app.pid)?.activationPolicy == .accessory)
+        // Until it has finished launching, macOS turns its Quit command down.
+        let isReady = { NSRunningApplication(processIdentifier: app.pid).map { $0.activationPolicy == .accessory && $0.isFinishedLaunching } ?? false }
+        while !isReady(), Date() < deadline { usleep(10_000) }
+        try #require(isReady())
         return app
     }
 
@@ -30,9 +32,26 @@ final class Sleeper {
 
     var pid: pid_t { process.processIdentifier }
 
-    func sample(name: String = "node", cpu: Double = 0) throws -> ProcessSample {
-        let kernel = try #require(KernelProcessList.process(pid))
-        return .fixture(pid: pid, name: name, start: kernel.startTime, cpu: cpu)
+    // A program that has started another one.
+    static func withChild() throws -> (parent: Sleeper, child: pid_t) {
+        let parent = try Sleeper("/bin/sh", ["-c", "/bin/sleep 60 & wait"])
+        var buffer: [kinfo_proc] = []
+        let deadline = Date().addingTimeInterval(2)
+        var child: pid_t?
+        while child == nil, Date() < deadline {
+            usleep(10_000)
+            child = KernelProcessList.all(reusing: &buffer).first { $0.ppid == parent.pid && $0.comm == "sleep" }?.pid
+        }
+        return (parent, try #require(child))
+    }
+
+    func sample(name: String = "node", path: String? = nil, cpu: Double = 0) throws -> ProcessSample {
+        try .running(pid, name: name, path: path, cpu: cpu)
+    }
+
+    // An app's own Quit command lets it end by itself, where a signal cuts it off.
+    func quitItself(within seconds: TimeInterval) -> Bool {
+        exits(within: seconds) && process.terminationReason == .exit
     }
 
     // Signals land a moment after the action returns.
@@ -52,10 +71,19 @@ final class Sleeper {
 }
 
 extension ProcessSample {
-    static func fixture(pid: pid_t, name: String = "node", start: Date = Date(timeIntervalSince1970: 1), cpu: Double = 0) -> ProcessSample {
+    static func running(_ pid: pid_t, name: String = "node", path: String? = nil, cpu: Double = 0) throws -> ProcessSample {
+        let kernel = try #require(KernelProcessList.process(pid))
+        var sample = fixture(pid: pid, name: name, path: path, start: kernel.startTime, cpu: cpu)
+        sample.isSuspended = kernel.isStopped
+        return sample
+    }
+
+    static func fixture(
+        pid: pid_t, name: String = "node", path: String? = nil, start: Date = Date(timeIntervalSince1970: 1), cpu: Double = 0
+    ) -> ProcessSample {
         ProcessSample(
             id: "\(pid)@\(start.timeIntervalSince1970)", pid: pid, ppid: 1, responsiblePid: pid, uid: getuid(), name: name,
-            path: "/usr/local/bin/\(name)", arguments: [name], startTime: start, cpuPercent: cpu, memoryBytes: 1_000_000, energyWatts: 0,
+            path: path ?? "/usr/local/bin/\(name)", arguments: [name], startTime: start, cpuPercent: cpu, memoryBytes: 1_000_000, energyWatts: 0,
             diskReadBps: 0, diskWriteBps: 0, netInBps: 0, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
         )
     }

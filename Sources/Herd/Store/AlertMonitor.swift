@@ -38,20 +38,20 @@ enum AlertAction {
         [groupKey: group.id, processesKey: group.processes.map(\.id)]
     }
 
-    // The part of the group the alert was about, with anything it has started since, or nil if none of it is still running.
-    // Parents are read live, because one can be outside the group, like the shell npm starts a script with.
+    // The part of the group an alert, a row or a dialog showed, with anything it has started since, or nil if none of it is
+    // still running. Parents are read live, because one can be outside the group, like the shell npm starts a script with. The
+    // app macOS holds responsible counts as one too, because launchd starts an app's XPC services.
     static func quitTarget(
-        in group: AppGroup, processIDs: [String], parent: @escaping (pid_t) -> pid_t? = { KernelProcessList.process($0)?.ppid }
+        in group: AppGroup, processIDs: [String], mainPid: pid_t? = nil, parents: (pid_t) -> [pid_t] = MCPActionTools.liveParents
     ) -> AppGroup? {
-        let alerted = Set(group.processes.filter { processIDs.contains($0.id) }.map(\.sample.pid))
-        let processes = group.processes.filter { process in
-            // Parents form a loop when something a process started is debugging it.
-            var seen: Set<pid_t> = []
-            return sequence(first: process.sample.pid, next: parent).prefix { $0 > 1 && seen.insert($0).inserted }.contains(where: alerted.contains)
-        }
+        let shown = Set(group.processes.filter { processIDs.contains($0.id) }.map(\.sample.pid))
+        let processes = group.processes.filter { !shown.isDisjoint(with: MCPActionTools.ancestors(of: $0.sample.pid, parents: parents)) }
         guard !processes.isEmpty else { return nil }
+        // The group's main process can be a copy of the app that wasn't shown.
+        let main = [mainPid, group.mainPid].compactMap(\.self).first(where: shown.contains)
+            ?? processes.first { shown.contains($0.sample.pid) && ProcessActions.isRunningApp($0.sample, bundlePath: group.bundlePath) }?.sample.pid
         return AppGroup(
-            id: group.id, name: group.name, kind: group.kind, bundlePath: group.bundlePath, runtime: group.runtime, mainPid: group.mainPid,
+            id: group.id, name: group.name, kind: group.kind, bundlePath: group.bundlePath, runtime: group.runtime, mainPid: main,
             processes: processes, metrics: group.metrics, project: group.project
         )
     }

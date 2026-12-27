@@ -221,8 +221,29 @@ private func makeProject(_ root: URL, marker: String) throws {
     @Test func quittingFindsItsJobsWhenAProcessIsItsOwnAncestor() {
         let samples = [78, 79].map { sample(pid: $0, name: "python3", path: "/usr/bin/python3", arguments: ["python3", "job.py"], cwd: nil) }
         let parents: [pid_t: pid_t] = [78: 80, 80: 81, 81: 78, 79: 90, 90: 1]
-        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[0].id], parent: { parents[$0] })?.pids == [78])
-        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[1].id], parent: { parents[$0] })?.pids == [79])
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[0].id], parents: { [parents[$0]].compactMap(\.self) })?.pids == [78])
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[1].id], parents: { [parents[$0]].compactMap(\.self) })?.pids == [79])
+    }
+
+    // launchd starts an app's XPC services, and only the responsible app leads from one back to the app.
+    @Test func quittingAlsoFindsTheServicesLaunchdHasStartedForAnAppSince() {
+        let samples = [78, 79, 80].map { sample(pid: $0, name: "Editor", path: "/usr/local/bin/Editor", arguments: ["Editor"], cwd: nil) }
+        let parents: [pid_t: [pid_t]] = [78: [1, 78], 79: [1, 78], 80: [1, 80]]
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[0].id], parents: { parents[$0] ?? [] })?.pids == [78, 79])
+    }
+
+    // A second copy opened after the alert is listed first, so the group's main process is no longer the alerted one.
+    @MainActor @Test func quittingAnAlertedAppLetsItSaveWhenASecondCopyIsOpen() throws {
+        let copies = try [Sleeper.unbundledApp(), Sleeper.unbundledApp()]
+        let samples = try copies.map { try $0.sample(path: "/Applications/Editor.app/Contents/MacOS/Editor") }
+        let app = { (main: Int, members: [ProcessSample]) in
+            AppGroup.fixture("bundle:editor", bundle: "/Applications/Editor.app", main: copies[main].pid, members.map { ($0, "Editor") })
+        }
+        let alerted = processIDs(rememberedFor: app(0, [samples[0]]))
+        let target = try #require(AlertAction.quitTarget(in: app(1, samples.reversed()), processIDs: alerted))
+        #expect(ProcessActions.perform(.quit, on: target).succeeded == 1)
+        #expect(copies[0].quitItself(within: 3))
+        #expect(copies[1].wasLeftAlone())
     }
 
     // A launcher that never collects its finished jobs leaves them in the process list. Here that is sleep, which takes over from the shell.

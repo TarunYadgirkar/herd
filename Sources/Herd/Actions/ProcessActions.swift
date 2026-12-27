@@ -108,8 +108,11 @@ enum ProcessActions {
     @MainActor
     static func perform(_ action: ProcessAction, on group: AppGroup) -> ActionOutcome {
         if action == .quit, let app = runningApp(for: group) {
-            // A stopped app can't handle the Quit Apple Event.
-            group.processes.map(\.sample).filter { $0.isSuspended && isStillRunning($0) }.forEach { kill($0.pid, SIGCONT); PauseLedger.forget($0) }
+            // A stopped app can't handle the Quit Apple Event. It may have been stopped since the last reading, so macOS is asked.
+            let main = group.processes.filter { $0.sample.pid == app.processIdentifier }.map(\.id)
+            let quitting = AlertAction.quitTarget(in: group, processIDs: main)?.processes.map(\.sample) ?? []
+            quitting.filter { KernelProcessList.process($0.pid)?.isStopped == true && isStillRunning($0) }
+                .forEach { kill($0.pid, SIGCONT); PauseLedger.forget($0) }
             if app.terminate() { return ActionOutcome(succeeded: 1, protectedNames: [], deniedNames: [], goneNames: []) }
         }
         if action == .forceQuit, let app = runningApp(for: group) {
@@ -150,11 +153,20 @@ enum ProcessActions {
         return ActionOutcome(succeeded: succeeded, protectedNames: protected.sorted(), deniedNames: denied.sorted(), goneNames: gone.sorted())
     }
 
+    private static func runningApp(_ sample: ProcessSample) -> NSRunningApplication? {
+        guard isStillRunning(sample), let app = NSRunningApplication(processIdentifier: sample.pid), app.activationPolicy != .prohibited else { return nil }
+        return app
+    }
+
     @MainActor
     private static func runningApp(for group: AppGroup) -> NSRunningApplication? {
-        guard let pid = group.mainPid, let main = group.processes.first(where: { $0.sample.pid == pid }), isStillRunning(main.sample),
-              let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy != .prohibited else { return nil }
-        return app
+        group.processes.first { $0.sample.pid == group.mainPid }.flatMap { runningApp($0.sample) }
+    }
+
+    // A helper app inside the bundle has a Quit command of its own, which doesn't quit the app.
+    static func isRunningApp(_ sample: ProcessSample, bundlePath: String?) -> Bool {
+        guard let bundlePath, sample.path.hasPrefix("\(bundlePath)/Contents/MacOS/") else { return false }
+        return runningApp(sample) != nil
     }
 
     @MainActor
