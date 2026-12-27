@@ -104,8 +104,10 @@ final class NetworkSampler: @unchecked Sendable {
 
     // nettop block-buffers into pipes and spins at >100% CPU on stdin EOF, so script(1) gives it a pty.
     // script also makes that pty nettop's controlling terminal: if Herd dies, script takes SIGPIPE and nettop SIGHUP.
-    private func arguments() -> [String] {
-        ["-q", "/dev/null", Self.nettopPath, "-P", "-x", "-n", "-s", String(Int(interval)), "-L", "0", "-J", "bytes_in,bytes_out"]
+    // If script is stopped before that, no SIGHUP ever comes and nettop would spin on a dead pty. echo fails on one, so nettop never starts.
+    func arguments() -> [String] {
+        ["-q", "/dev/null", "/bin/sh", "-c", "echo && exec \"$0\" \"$@\"", Self.nettopPath]
+            + ["-P", "-x", "-n", "-s", String(Int(interval)), "-L", "0", "-J", "bytes_in,bytes_out"]
             + traffic.interfaces.flatMap { ["-t", $0] }
     }
 

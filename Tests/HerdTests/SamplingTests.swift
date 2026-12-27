@@ -412,6 +412,25 @@ private func spawnChild(_ command: String...) throws -> pid_t {
         #expect(try #require(local.rates()[getpid()]).outBps > 100_000)
     }
 
+    // script can be stopped before nettop owns the terminal script made for it, and nettop never leaves a dead one.
+    @Test func nettopDoesNotStartOnADeadTerminal() throws {
+        var (script, terminal): (Int32, Int32) = (0, 0)
+        try #require(openpty(&script, &terminal, nil, nil, nil) == 0)
+        close(script)
+        let command = Array(NetworkSampler().arguments().dropFirst(2))
+        let reader = Process()
+        reader.executableURL = URL(filePath: command[0])
+        reader.arguments = Array(command.dropFirst())
+        reader.standardInput = FileHandle(fileDescriptor: terminal, closeOnDealloc: true)
+        reader.standardOutput = reader.standardInput
+        reader.standardError = FileHandle.nullDevice
+        try reader.run()
+        defer { kill(reader.processIdentifier, SIGKILL) }
+        let deadline = Date().addingTimeInterval(5)
+        while reader.isRunning, Date() < deadline { usleep(10_000) }
+        #expect(!reader.isRunning)
+    }
+
     @Test func aServerOnlyThisMacTalksToStillCountsAsActive() throws {
         let extras = ProcessExtras(localNetwork: [getpid(): (inBps: 2_000, outBps: 0)])
         var seen = try #require(ProcessSampler().sample(extras: extras).first { $0.pid == getpid() })
