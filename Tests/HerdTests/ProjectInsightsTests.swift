@@ -124,6 +124,26 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         #expect(latest.entries["4@1"]?.firstSeen == start.addingTimeInterval(605))
     }
 
+    @Test func sleepAndPausesAreNotIdleTime() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var ledger = ActivityLedger().recording([proc(1, cpu: 5), proc(2)], at: start)
+        ledger = ledger.recording([proc(1), proc(2)], at: start.addingTimeInterval(5))
+        ledger = ledger.recording([proc(1), proc(2)], at: start.addingTimeInterval(8 * 3_600))
+        #expect(ledger.idle("1@1") == 5)
+        #expect(ledger.idle("2@1") == 5)
+        ledger = ledger.recording([proc(1), proc(2)], at: start.addingTimeInterval(8 * 3_600 + 5))
+        #expect(ledger.idle("1@1") == 10)
+        #expect(ledger.idle("2@1") == 10)
+    }
+
+    @Test func aPausedProcessDoesNotGetMoreIdle() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var paused = proc(1)
+        paused.isSuspended = true
+        let ledger = ActivityLedger().recording([proc(1)], at: start).recording([paused], at: start.addingTimeInterval(5))
+        #expect(ledger.idle("1@1") == 0)
+    }
+
     @Test func belowThresholdActivityStaysIdle() {
         #expect(!ActivityLedger.isActive(proc(1, cpu: 0.4, net: 1_000)))
         #expect(ActivityLedger.isActive(proc(1, cpu: 0.5)))
