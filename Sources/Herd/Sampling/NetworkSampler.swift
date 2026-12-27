@@ -4,6 +4,13 @@ import Foundation
 final class NetworkSampler: @unchecked Sendable {
     typealias Rate = (inBps: Double, outBps: Double)
 
+    enum Traffic {
+        case external, local
+
+        // "undefined" holds sockets nettop can't place, such as Bonjour and some local UDP: about 0.1% of all bytes here.
+        var interfaces: [String] { self == .external ? ["external"] : ["loopback", "undefined"] }
+    }
+
     private static let scriptURL = URL(fileURLWithPath: "/usr/bin/script")
     private static let nettopPath = "/usr/bin/nettop"
     private static let restartInterval: TimeInterval = 10
@@ -11,6 +18,7 @@ final class NetworkSampler: @unchecked Sendable {
     private static let staleIntervals = 3.0
     private static let newline = UInt8(ascii: "\n")
 
+    private let traffic: Traffic
     private var interval: TimeInterval
     private let lock = NSLock()
 
@@ -27,7 +35,8 @@ final class NetworkSampler: @unchecked Sendable {
     private var previousTotals: [pid_t: (bytes: Rate, at: Date)] = [:]
     private var isBaselineBlock = true
 
-    init(interval: TimeInterval = 2) {
+    init(_ traffic: Traffic = .external, interval: TimeInterval = 2) {
+        self.traffic = traffic
         self.interval = max(1, interval.rounded())
     }
 
@@ -97,6 +106,7 @@ final class NetworkSampler: @unchecked Sendable {
     // script also makes that pty nettop's controlling terminal: if Herd dies, script takes SIGPIPE and nettop SIGHUP.
     private func arguments() -> [String] {
         ["-q", "/dev/null", Self.nettopPath, "-P", "-x", "-n", "-s", String(Int(interval)), "-L", "0", "-J", "bytes_in,bytes_out"]
+            + traffic.interfaces.flatMap { ["-t", $0] }
     }
 
     private func receive(_ data: Data, from handle: FileHandle) {

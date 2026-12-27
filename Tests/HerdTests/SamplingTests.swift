@@ -119,3 +119,63 @@ private func spawnBusyChild() throws -> pid_t {
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+@Suite struct NetworkSamplerTests {
+    @Test(.timeLimit(.minutes(1))) func trafficInsideThisMacIsNotAnAppsNetworkUse() async throws {
+        let network = NetworkSampler(interval: 1)
+        let local = NetworkSampler(.local, interval: 1)
+        network.start()
+        local.start()
+        defer {
+            network.stop()
+            local.stop()
+        }
+        let chatter = try LocalChatter()
+        var ticks = 0
+        // Two more seconds once local traffic shows up, so the other reader has listed every process too.
+        while ticks < 20 {
+            chatter.send(bytes: 100_000)
+            try await Task.sleep(for: .milliseconds(100))
+            if local.rates()[getpid()] != nil { ticks += 1 }
+        }
+        let rate = network.rates()[getpid()] ?? (0, 0)
+        #expect(rate.inBps + rate.outBps < 100_000)
+        #expect(try #require(local.rates()[getpid()]).outBps > 100_000)
+    }
+
+    @Test func aServerOnlyThisMacTalksToStillCountsAsActive() throws {
+        let extras = ProcessExtras(localNetwork: [getpid(): (inBps: 2_000, outBps: 0)])
+        var seen = try #require(ProcessSampler().sample(extras: extras).first { $0.pid == getpid() })
+        seen.cpuPercent = 0
+        #expect(seen.netInBps + seen.netOutBps == 0)
+        #expect(ActivityLedger.isActive(seen))
+    }
+}
+
+// A socket that sends to itself over 127.0.0.1, so its bytes never reach a network.
+private final class LocalChatter {
+    private let socket = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+
+    init() throws {
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let status = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(socket, $0, length) | getsockname(socket, $0, &length) | connect(socket, $0, length)
+            }
+        }
+        guard status == 0 else { throw POSIXError(.EADDRNOTAVAIL) }
+    }
+
+    deinit { close(socket) }
+
+    func send(bytes: Int) {
+        var packet = [UInt8](repeating: 0, count: 1_000)
+        for _ in 0..<(bytes / packet.count) {
+            Darwin.send(socket, packet, packet.count, 0)
+            recv(socket, &packet, packet.count, 0)
+        }
+    }
+}

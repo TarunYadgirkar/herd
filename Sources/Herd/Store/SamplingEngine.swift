@@ -14,6 +14,8 @@ actor SamplingEngine {
     private let systemSampler = SystemSampler()
     private let gpuSampler = GPUSampler()
     private let networkSampler = NetworkSampler()
+    // One nettop can only tell local traffic apart by listing every connection, at ten times the CPU, so a second one counts it.
+    private let localNetworkSampler = NetworkSampler(.local)
     private let sensorSampler = SensorSampler()
     private let batterySampler = BatterySampler()
     private let deviceBatterySampler = DeviceBatterySampler()
@@ -37,6 +39,7 @@ actor SamplingEngine {
     func stop() {
         isStarted = false
         networkSampler.stop()
+        localNetworkSampler.stop()
         processSampler.setDetailVisible(false)
     }
 
@@ -52,11 +55,10 @@ actor SamplingEngine {
     }
 
     private func updateNetworkTracking() {
-        networkSampler.setInterval(effort.networkInterval)
-        if isStarted && (effort.tracksNetworkWhileHidden || isDetailVisible) {
-            networkSampler.start()
-        } else {
-            networkSampler.stop()
+        let isTracking = isStarted && (effort.tracksNetworkWhileHidden || isDetailVisible)
+        for sampler in [networkSampler, localNetworkSampler] {
+            sampler.setInterval(effort.networkInterval)
+            if isTracking { sampler.start() } else { sampler.stop() }
         }
     }
 
@@ -74,9 +76,10 @@ actor SamplingEngine {
         }
         let gpu = gpuSampler.sample()
         let network = networkSampler.rates()
+        let localNetwork = localNetworkSampler.rates()
         if tickCount % Self.assertionRefreshTicks == 0 { awake = ProcessResources.sleepAssertions() }
         tickCount += 1
-        var samples = processSampler.sample(extras: ProcessExtras(gpu: gpu, network: network, sleepAssertions: awake))
+        var samples = processSampler.sample(extras: ProcessExtras(gpu: gpu, network: network, localNetwork: localNetwork, sleepAssertions: awake))
         if !powerSampler.isAvailable, let cpuWatts = system.power?.cpuWatts {
             ProcessEnergy.apportion(cpuWatts: cpuWatts, across: &samples)
         }
