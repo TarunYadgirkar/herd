@@ -18,15 +18,17 @@ enum ProcessResources {
         var pids: Set<pid_t> = []
         var unchecked = 0
         for sample in samples {
-            let ports = listeningPorts(sample.pid)
-            // One that has ended since the sample can't be read either, but it isn't holding anything.
-            if ports == nil, errno == EPERM { unchecked += 1 }
-            if (ports ?? sample.listeningPorts).contains(port) { pids.insert(sample.pid) }
+            guard let ports = listeningPorts(sample.pid) else {
+                // One that has ended since the sample can't be read either, but it isn't holding anything.
+                if errno == EPERM { unchecked += 1 }
+                continue
+            }
+            if ports.contains(port) { pids.insert(sample.pid) }
         }
         return (pids, unchecked)
     }
 
-    // Nil when macOS won't let Herd look, as with a process another user runs.
+    // Nil when the process has ended or macOS won't let Herd look, as with one another user runs.
     static func listeningPorts(_ pid: pid_t) -> [UInt16]? {
         let fdSize = MemoryLayout<proc_fdinfo>.stride
         let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)

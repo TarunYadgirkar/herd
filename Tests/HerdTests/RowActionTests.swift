@@ -29,19 +29,19 @@ import Testing
     @Test func quittingAStackLeavesTheRestOfTheProjectRunning() throws {
         actions.request(.quit, on: try stack())
         #expect(workers.allSatisfy { $0.exits(within: 2) })
-        #expect(!server.exits(within: 0.3))
+        #expect(server.wasLeftAlone())
     }
 
     @Test func quittingAProjectASearchNarrowedToOneProcessQuitsOnlyThatOne() throws {
         actions.request(.quit, on: try row(query: "vite"))
         #expect(server.exits(within: 2))
-        #expect(!workers[0].exits(within: 0.3))
+        #expect(workers[0].wasLeftAlone())
     }
 
     @Test func quittingAProjectASearchNarrowedToAStackQuitsOnlyTheStack() throws {
         actions.request(.quit, on: try row(query: "jest"))
         #expect(workers.allSatisfy { $0.exits(within: 2) })
-        #expect(!server.exits(within: 0.3))
+        #expect(server.wasLeftAlone())
     }
 
     @Test func quittingAWholeProjectStillQuitsAllOfIt() throws {
@@ -58,7 +58,7 @@ import Testing
         #expect(!pending.message.contains("\(server.pid)"))
         actions.confirm()
         #expect(workers.allSatisfy { $0.exits(within: 2) })
-        #expect(!server.exits(within: 0.3))
+        #expect(server.wasLeftAlone())
     }
 
     @Test func pausingAStackPausesOnlyTheStack() throws {
@@ -84,7 +84,7 @@ import Testing
         #expect(workers.allSatisfy { !$0.exits(within: 0.3) })
         actions.confirm()
         #expect(workers.allSatisfy { $0.exits(within: 2) })
-        #expect(!server.exits(within: 0.3))
+        #expect(server.wasLeftAlone())
     }
 
     @Test func quittingOneCopyOfAProgramWithoutABundleQuitsThatCopy() throws {

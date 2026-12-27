@@ -32,7 +32,7 @@ import Testing
     }
 }
 
-@Suite(.serialized) struct FirstSampleTests {
+@Suite struct FirstSampleTests {
     @Test func countsCPUOfAProcessOnTheFirstTickItIsSeen() async throws {
         let sampler = ProcessSampler()
         _ = sampler.sample()
@@ -49,7 +49,6 @@ import Testing
     // The kernel adds a child's whole CPU time to its parent when the parent reaps it, however long it sat as a zombie.
     @Test func cpuOfAChildReapedAfterATickAsAZombieIsNotChargedToItsParentAgain() async throws {
         let sampler = ProcessSampler()
-        _ = sampler.sample()
         let child = try spawnChild("/usr/bin/yes")
         var isReaped = false
         defer {
@@ -58,95 +57,104 @@ import Testing
                 waitpid(child, nil, 0)
             }
         }
-        try await Task.sleep(for: .milliseconds(600))
-        let seen = try #require(sampler.sample().first { $0.pid == child })
+        let worker = try await sampleUntilBusy(sampler) { $0.pid == child }
         kill(child, SIGKILL)
         var exited = siginfo_t()
         #expect(waitid(P_PID, id_t(child), &exited, WEXITED | WNOWAIT) == 0)
-        let zombieTick = DispatchTime.now().uptimeNanoseconds
-        #expect(sampler.sample().contains { $0.pid == child })
+        let zombieTick = sampler.sample()
+        #expect(zombieTick.contains { $0.pid == child })
+        let before = try #require(zombieTick.first { $0.pid == getpid() })
+        let start = try #require(sampler.readAt)
         isReaped = waitpid(child, nil, 0) == child
-        let parent = try #require(sampler.sample().first { $0.pid == getpid() })
-        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - zombieTick) / 1_000_000_000
-        #expect(seen.cpuSeconds > 0.1)
-        #expect(parent.cpuPercent < seen.cpuSeconds / elapsed * 100)
+        let after = try #require(sampler.sample().first { $0.pid == getpid() })
+        let elapsed = Double(try #require(sampler.readAt) - start) / 1_000_000_000
+        let ownUse = after.cpuSeconds - before.cpuSeconds
+        #expect(after.cpuPercent / 100 * elapsed - ownUse < worker.cpuSeconds / 2)
     }
 
     // A shell usually exits right after the program it ran, so both are gone by the next tick.
     @Test func cpuOfAChainThatEndsTogetherIsNotChargedToTheAppAboveItAgain() async throws {
+        let app = try QuietApp(running: "/bin/sh -c '/usr/bin/yes; true'")
         let sampler = ProcessSampler()
-        let wrapper = try spawnChild("/bin/sh", "-c", "ulimit -t 20; /usr/bin/yes; true")
-        let worker = try await sampleUntilBusy(sampler) { $0.ppid == wrapper }
-        let charged = try cpuCharged(by: sampler) {
+        let worker = try await sampleUntilBusy(sampler) { $0.ppid == app.children[0] }
+        let charged = try cpuCharged(to: app, by: sampler) {
             kill(worker.pid, SIGKILL)
-            #expect(waitpid(wrapper, nil, 0) == wrapper)
+            app.waitUntilChildrenAreReaped()
         }
         #expect(charged < worker.cpuSeconds / 2)
     }
 
-    // The parent has the child's CPU as soon as it reaps it, which can be after the list was taken but before either is read.
-    @Test func cpuOfAChildThatEndsWhileTheListIsReadIsNotChargedAgain() async throws {
-        var ending: pid_t?
+    enum Moment { case listTaken, parentRead, childRead }
+
+    // The parent has a child's CPU as soon as it reaps it, which can be at any point after the list was taken. The older of the
+    // two children is read before the younger one.
+    @Test(arguments: [Moment.listTaken, .parentRead, .childRead])
+    func cpuOfChildrenThatEndDuringATickIsNotChargedAgain(moment: Moment) async throws {
+        let app = try QuietApp(running: "/usr/bin/yes", "/usr/bin/yes")
+        var isEnding = false
+        func pass(_ current: Moment) {
+            guard isEnding, current == moment else { return }
+            app.endChildren()
+            isEnding = false
+        }
         let sampler = ProcessSampler(listProcesses: { buffer in
             let list = KernelProcessList.all(reusing: &buffer)
-            if let child = ending {
-                kill(child, SIGKILL)
-                waitpid(child, nil, 0)
-                ending = nil
-            }
-            return list
+            pass(.listTaken)
+            // Children first, so that only the sampler's own order reads the parent before them.
+            return list.sorted { $0.startTime > $1.startTime }
+        }, readUsage: { pid, usage in
+            if pid == app.pid { pass(.parentRead) }
+            if pid == app.children[1] { pass(.childRead) }
+            return proc_pid_rusage(pid, RUSAGE_INFO_V6, usage)
         })
-        let child = try spawnChild("/usr/bin/yes")
-        let worker = try await sampleUntilBusy(sampler) { $0.pid == child }
-        #expect(try cpuCharged(by: sampler) { ending = child } < worker.cpuSeconds / 2)
-        #expect(try cpuCharged(by: sampler) {} < worker.cpuSeconds / 2)
+        let worker = try await sampleUntilBusy(sampler) { $0.pid == app.children[1] }
+        #expect(try cpuCharged(to: app, by: sampler) { isEnding = true } < worker.cpuSeconds / 2)
+        #expect(try cpuCharged(to: app, by: sampler) {} < worker.cpuSeconds / 2)
+        #expect(!isEnding)
     }
 
     // Terminal starts each shell through login, which runs as root. Herd can't read it without the helper, and the helper
     // doesn't say what its children used.
     @Test(arguments: [false, true], [false, true])
     func cpuBelowARootProcessIsNotChargedAgain(outlivesItsChild: Bool, isHelperOn: Bool) async throws {
-        let root = StandInRootProcess()
+        let root = try StandInRootProcess()
         let sampler = root.sampler(isHelperOn: isHelperOn)
-        root.child = try spawnChild("/usr/bin/yes")
         let worker = try await sampleUntilBusy(sampler) { $0.pid == root.child }
         if outlivesItsChild {
             root.isChildListed = false
             _ = sampler.sample()
         }
-        let charged = try cpuCharged(by: sampler) { try root.end() }
+        let charged = try cpuCharged(to: root.app, by: sampler, whileEnding: root.end)
         #expect(charged < worker.cpuSeconds / 2)
     }
 
     // With sudo make, most compilers come and go between ticks, so Herd never sees them.
     @Test(arguments: [false, true])
     func cpuHerdMissedBelowARootProcessIsNotChargedAllAtOnce(isHelperOn: Bool) async throws {
-        let root = StandInRootProcess()
+        let root = try StandInRootProcess()
         let sampler = root.sampler(isHelperOn: isHelperOn)
         root.isChildListed = false
-        root.child = try spawnChild("/usr/bin/yes")
         let worker = try await sampleUntilBusy(ProcessSampler()) { $0.pid == root.child }
         _ = sampler.sample()
-        let charged = try cpuCharged(by: sampler) { try root.end() }
+        let charged = try cpuCharged(to: root.app, by: sampler, whileEnding: root.end)
         #expect(charged < worker.cpuSeconds / 2)
     }
 
     // A build ends hundreds of processes a second, and ps runs as root, so a tick often lists one it can't read.
     @Test(arguments: [1 << 22, 1])
     func aBriefProcessHerdCannotReadDoesNotHideWhatOthersUsed(brief: pid_t) async throws {
-        let child = try spawnChild("/usr/bin/yes")
-        let worker = try await sampleUntilBusy(ProcessSampler()) { $0.pid == child }
+        let app = try QuietApp(running: "/usr/bin/yes")
+        let worker = try await sampleUntilBusy(ProcessSampler()) { $0.pid == app.children[0] }
         var isListed = true
         let sampler = ProcessSampler(listProcesses: { buffer in
-            let others = KernelProcessList.all(reusing: &buffer).filter { $0.pid != child && $0.pid != brief }
+            let others = KernelProcessList.all(reusing: &buffer).filter { $0.pid != worker.pid && $0.pid != brief }
             guard isListed else { return others }
-            return others + [KernelProcess(pid: brief, ppid: getpid(), uid: 0, comm: "ps", startTime: Date(), isStopped: false)]
+            return others + [KernelProcess(pid: brief, ppid: app.pid, uid: 0, comm: "ps", startTime: Date(), isStopped: false)]
         }, helperUsage: { _ in nil })
         _ = sampler.sample()
-        let charged = try cpuCharged(by: sampler) {
+        let charged = try cpuCharged(to: app, by: sampler) {
             isListed = false
-            kill(child, SIGKILL)
-            #expect(waitpid(child, nil, 0) == child)
+            app.endChildren()
         }
         #expect(charged > worker.cpuSeconds / 4)
     }
@@ -219,13 +227,58 @@ import Testing
     }
 }
 
-// Puts launchd, which only root can read, between this test and one child, as login or sudo would be.
+// An app that does nothing itself while its children work. This test process would do as the parent, but what all the tests use
+// would blur what Herd charges it for a child.
+private final class QuietApp {
+    let pid: pid_t
+    let children: [pid_t]
+
+    init(running commands: String...) throws {
+        // Ending with true keeps the shell from turning into sleep, which would clear the CPU its children used.
+        let script = commands.map { "\($0) & " }.joined() + "wait; sleep 60; true"
+        let app = try spawnChild("/bin/sh", "-c", "exec 2>/dev/null; ulimit -t 20; " + script)
+        pid = app
+        var started: [pid_t] = []
+        for _ in 0..<5_000 where started.count < commands.count {
+            usleep(1_000)
+            started = Self.children(of: app)
+        }
+        children = started
+        try #require(children.count == commands.count)
+    }
+
+    deinit {
+        for process in Self.children(of: pid) + [pid] { kill(process, SIGKILL) }
+        waitpid(pid, nil, 0)
+    }
+
+    private static func children(of pid: pid_t) -> [pid_t] {
+        var buffer: [kinfo_proc] = []
+        return KernelProcessList.all(reusing: &buffer).filter { $0.ppid == pid }.sorted { $0.startTime < $1.startTime }.map(\.pid)
+    }
+
+    func endChildren() {
+        children.forEach { kill($0, SIGKILL) }
+        waitUntilChildrenAreReaped()
+    }
+
+    func waitUntilChildrenAreReaped() {
+        while children.contains(where: { KernelProcessList.process($0) != nil }) { usleep(500) }
+    }
+}
+
+// Puts launchd, which only root can read, between an app and its child, as login or sudo would be.
 private final class StandInRootProcess {
     private static let pid: pid_t = 1
     private let startTime = Date()
     private var hasEnded = false
-    var child: pid_t = 0
+    let app: QuietApp
+    var child: pid_t { app.children[0] }
     var isChildListed = true
+
+    init() throws {
+        app = try QuietApp(running: "/usr/bin/yes")
+    }
 
     func sampler(isHelperOn: Bool) -> ProcessSampler {
         ProcessSampler(listProcesses: list) { _ in
@@ -237,17 +290,16 @@ private final class StandInRootProcess {
         }
     }
 
-    func end() throws {
+    func end() {
         hasEnded = true
-        kill(child, SIGKILL)
-        #expect(waitpid(child, nil, 0) == child)
+        app.endChildren()
     }
 
     private func list(_ buffer: inout [kinfo_proc]) -> [KernelProcess] {
         KernelProcessList.all(reusing: &buffer).compactMap {
             switch $0.pid {
             case Self.pid where !hasEnded:
-                KernelProcess(pid: $0.pid, ppid: getpid(), uid: $0.uid, comm: $0.comm, startTime: startTime, isStopped: false)
+                KernelProcess(pid: $0.pid, ppid: app.pid, uid: $0.uid, comm: $0.comm, startTime: startTime, isStopped: false)
             case child where !hasEnded && isChildListed:
                 KernelProcess(pid: child, ppid: Self.pid, uid: $0.uid, comm: $0.comm, startTime: $0.startTime, isStopped: false)
             case Self.pid, child: nil
@@ -281,14 +333,12 @@ private func sampleUntilBusy(_ sampler: ProcessSampler, _ matches: (ProcessSampl
     return try #require(latest)
 }
 
-// CPU seconds the next tick charges this process beyond what its own threads used.
-private func cpuCharged(by sampler: ProcessSampler, whileEnding end: () throws -> Void) throws -> Double {
+// CPU seconds the next tick charges the app.
+private func cpuCharged(to app: QuietApp, by sampler: ProcessSampler, whileEnding end: () -> Void) throws -> Double {
     let start = try #require(sampler.readAt)
-    let ownStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
-    try end()
-    let own = try #require(sampler.sample().first { $0.pid == getpid() })
-    let elapsed = Double(try #require(sampler.readAt) - start) / 1_000_000_000
-    return own.cpuPercent / 100 * elapsed - Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - ownStart) / 1_000_000_000
+    end()
+    let sample = try #require(sampler.sample().first { $0.pid == app.pid })
+    return sample.cpuPercent / 100 * Double(try #require(sampler.readAt) - start) / 1_000_000_000
 }
 
 // Foundation's Process reaps its child as soon as it exits, so a zombie needs a child only this test waits for.

@@ -101,14 +101,17 @@ final class ProcessSampler {
     private let currentUid = getuid()
     private let listProcesses: (inout [kinfo_proc]) -> [KernelProcess]
     private let helperUsage: ([pid_t]) -> (usages: [pid_t: RawUsage], readAt: UInt64)?
+    private let readUsage: (pid_t, UnsafeMutablePointer<rusage_info_t?>) -> Int32
     private var argumentBuffer = [UInt8](repeating: 0, count: ProcessIntrospection.argumentBufferSize())
 
     init(
         listProcesses: @escaping (inout [kinfo_proc]) -> [KernelProcess] = { KernelProcessList.all(reusing: &$0) },
-        helperUsage: @escaping ([pid_t]) -> (usages: [pid_t: RawUsage], readAt: UInt64)? = RootHelper.shared.usage
+        helperUsage: @escaping ([pid_t]) -> (usages: [pid_t: RawUsage], readAt: UInt64)? = RootHelper.shared.usage,
+        readUsage: @escaping (pid_t, UnsafeMutablePointer<rusage_info_t?>) -> Int32 = { proc_pid_rusage($0, RUSAGE_INFO_V6, $1) }
     ) {
         self.listProcesses = listProcesses
         self.helperUsage = helperUsage
+        self.readUsage = readUsage
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
         ticksToNanos = Double(timebase.numer) / Double(timebase.denom)
@@ -176,6 +179,11 @@ final class ProcessSampler {
         ended.insert(index)
         guard let parent = kernelList.firstIndex(where: { $0.pid == proc.ppid }), readings[parent] != nil else { return }
         read(parent, of: kernelList, into: &readings, ended: &ended)
+        // By now the parent can also have the CPU of another child, one that ended after it was read.
+        for sibling in kernelList.indices where kernelList[sibling].ppid == proc.ppid && readings[sibling] != nil {
+            guard readDirect(kernelList[sibling].pid) == nil, errno == ESRCH else { continue }
+            read(sibling, of: kernelList, into: &readings, ended: &ended)
+        }
     }
 
     // The root helper gives the same exact counters Herd reads for its own processes; top only stands in when the helper can't answer.
@@ -345,7 +353,7 @@ final class ProcessSampler {
         var usage = rusage_info_v6()
         let status = withUnsafeMutablePointer(to: &usage) { pointer in
             pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                proc_pid_rusage(pid, RUSAGE_INFO_V6, $0)
+                readUsage(pid, $0)
             }
         }
         guard status == 0 else { return nil }

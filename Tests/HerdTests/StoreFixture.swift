@@ -42,6 +42,12 @@ final class Sleeper {
         return !process.isRunning
     }
 
+    // Ends the process with a signal macOS delivers after any Quit or Force Quit, so one of those sent earlier shows as the cause.
+    func wasLeftAlone() -> Bool {
+        kill(pid, SIGUSR2)
+        return exits(within: 2) && process.terminationStatus == SIGUSR2
+    }
+
     var isStopped: Bool { KernelProcessList.process(pid)?.isStopped == true }
 }
 

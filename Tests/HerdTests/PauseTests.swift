@@ -140,7 +140,7 @@ import Testing
         store.show([try project([old, new])])
         actions.request(.quit, on: try pausedRow())
         #expect(old.exits(within: 2))
-        #expect(!new.exits(within: 0.3))
+        #expect(new.wasLeftAlone())
         #expect(actions.toast == "Asked 1 shop process to quit")
     }
 
@@ -161,7 +161,7 @@ import Testing
         store.show([try app([new])])
         actions.request(.quit, on: try pausedRow())
         #expect(actions.toast == "bundle:editor has already exited.")
-        #expect(!new.exits(within: 0.3))
+        #expect(new.wasLeftAlone())
     }
 
     @Test func pausingAnAppStillReachesTheHelpersItStartedSince() throws {
@@ -184,6 +184,6 @@ import Testing
         store.show([.fixture("shop", project: "/Users/x/shop", [(try new.sample(), "server"), (other, "worker")])])
         actions.request(.quit, on: row)
         #expect(actions.toast == "node has already exited.")
-        #expect(!new.exits(within: 0.3))
+        #expect(new.wasLeftAlone())
     }
 }

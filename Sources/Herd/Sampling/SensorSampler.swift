@@ -166,16 +166,12 @@ final class SensorSampler {
         case hid(HIDThermalSource)
     }
 
-    private let source: Source?
+    // Finding the sensors takes about 70 ms, so it waits for the first sample instead of holding up the main thread at launch.
+    private lazy var source = Self.findSource()
 
-    init() {
-        if let smc = SMC(), let plan = Self.plan(for: smc) {
-            source = .smc(SMCSensorSource(smc: smc, plan: plan))
-        } else if let hid = HIDThermalSource() {
-            source = .hid(hid)
-        } else {
-            source = nil
-        }
+    private static func findSource() -> Source? {
+        if let smc = SMC(), let plan = plan(for: smc) { return .smc(SMCSensorSource(smc: smc, plan: plan)) }
+        return HIDThermalSource().map(Source.hid)
     }
 
     func sample() -> SensorReading? {

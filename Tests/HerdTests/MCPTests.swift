@@ -99,9 +99,9 @@ private let server = group("vite", [proc(200, arguments: ["node", "vite", "--por
         #expect(throws: MCPToolError.self) { try MCPReadTools.topApps(state, arguments: ["sort_by": "vibes"]) }
     }
 
-    @Test func findsTheProcessListeningOnAPort() throws {
+    @Test func findsAProcessByPidOrName() throws {
         let state = snapshot([chrome, server])
-        let found = try MCPReadTools.findProcesses(state, arguments: ["port": 3000])
+        let found = try MCPReadTools.findProcesses(state, arguments: ["pid": 200])
         #expect(found["matches"] == 1)
         guard case .array(let processes)? = found["processes"] else { Issue.record("no processes"); return }
         #expect(processes.first?["pid"] == 200)
@@ -305,7 +305,7 @@ private final class BundleMarker {}
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
             #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_processes","arguments":{"port":3000}}}"#,
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_processes","arguments":{"pid":200}}}"#,
             #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"rm_rf","arguments":{}}}"#,
             #"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
         ]
@@ -358,7 +358,7 @@ private final class BundleMarker {}
             return (process.terminationStatus, String(decoding: data, as: UTF8.self))
         }
 
-        let found = try run(["find_processes", "--port", "3000"])
+        let found = try run(["find_processes", "--pid", "200"])
         #expect(found.status == 0)
         #expect(found.output.contains("\"pid\":200"))
         #expect(try run(["rm_rf"]).status == 2)

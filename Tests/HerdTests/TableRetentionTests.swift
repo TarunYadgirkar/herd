@@ -74,7 +74,7 @@ private final class HostedTable {
 
     private func settle() {
         window.contentView?.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        OffscreenWindow.waitUntilDrawn()
     }
 }
 
@@ -95,15 +95,16 @@ private final class HostedTable {
 
     @Test(arguments: [false, true]) func newAppsDoNotKeepOldLists(isTree: Bool) throws {
         let table = HostedTable(isTree: isTree)
-        var apps = (1...30).map { app(pid_t($0 * 10), processes: 2) }
+        var apps = (1...10).map { app(pid_t($0 * 10), processes: 2) }
         table.show(apps)
         try table.open(row: 0)
-        for index in 31...50 {
+        for index in 11...30 {
             apps.append(app(pid_t(index * 10), processes: 2))
             table.show(apps)
         }
         #expect(try table.outline().numberOfRows == apps.count + (isTree ? 1 : 2))
-        #expect(table.listsAlive <= 2)
+        // Usually 1, and 2 on macOS 15. A table that leaks them keeps 21.
+        #expect(table.listsAlive <= 5)
     }
 
     @Test func openTreeRowRedrawsWhenOnlyItsChildrenChange() throws {

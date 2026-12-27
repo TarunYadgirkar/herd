@@ -12,12 +12,13 @@ final class PowerSampler {
     private static let clpcZeroSamplesBeforeFallback = 3
 
     private let api: IOReportAPI?
-    private let subscription: IOReportSubscription?
+    // Subscribing takes about 120 ms, so it waits for the first sample instead of holding up the main thread at launch.
+    private lazy var subscription = api.flatMap(IOReportSubscription.init)
     private let channelsKey = "IOReportChannels" as CFString
     private var previous: (sample: CFDictionary, nanos: UInt64)?
     private var layout: SampleLayout?
     private var clpcZeroStreak = 0
-    private(set) var energySource: EnergySource = .clpc
+    private(set) lazy var energySource: EnergySource = subscription?.hasCLPC == true ? .clpc : .energyModel
 
     // Intel Macs publish no IOReport energy or cluster channels; their chip power comes from the SMC instead (SensorSampler).
     var isAvailable: Bool { subscription != nil }
@@ -29,8 +30,6 @@ final class PowerSampler {
         let api = IOReportAPI()
         #endif
         self.api = api
-        subscription = api.flatMap(IOReportSubscription.init)
-        if subscription?.hasCLPC != true { energySource = .energyModel }
     }
 
     func sample() -> PowerReading? {
