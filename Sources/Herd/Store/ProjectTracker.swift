@@ -54,8 +54,9 @@ struct ActivityLedger: Sendable {
         entries[id].map { max(date.timeIntervalSince($0.quietSince), 0) }
     }
 
+    // One Herd can't read, such as a program root runs, may be busy.
     static func isActive(_ sample: ProcessSample) -> Bool {
-        sample.cpuPercent >= cpuThreshold || sample.netInBps + sample.netOutBps + sample.localNetBps >= networkThreshold
+        sample.isUnavailable || sample.cpuPercent >= cpuThreshold || sample.netInBps + sample.netOutBps + sample.localNetBps >= networkThreshold
     }
 }
 
