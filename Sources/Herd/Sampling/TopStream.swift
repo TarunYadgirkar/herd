@@ -52,7 +52,7 @@ final class TopStream: @unchecked Sendable {
     private var blocksSeen = 0
     private var lastWakeups: [pid_t: UInt64] = [:]
     private var lastBlockAt: UInt64 = 0
-    private var published: [pid_t: ReportedUsage] = [:]
+    private(set) var published: [pid_t: ReportedUsage] = [:]
     private var publishedAt: UInt64 = 0
 
     init(interval: TimeInterval = 2) {
@@ -131,8 +131,9 @@ final class TopStream: @unchecked Sendable {
     // script(1) gives top a pty so it line-buffers, and makes that pty top's controlling terminal:
     // Herd can't signal the setuid top directly, but if Herd dies script exits and the hangup takes top down with it.
     // Sorting by descending pid puts kernel_task last, which marks the end of each sample.
-    private func arguments() -> [String] {
-        ["-q", "/dev/null", Self.topPath, "-l", "0", "-s", String(Int(interval)), "-o", "pid", "-F", "-R", "-stats", Self.columns]
+    func arguments() -> [String] {
+        ["-q", "/dev/null"] + NetworkSampler.onLiveTerminal
+            + [Self.topPath, "-l", "0", "-s", String(Int(interval)), "-o", "pid", "-F", "-R", "-stats", Self.columns]
     }
 
     private func receive(_ data: Data, from handle: FileHandle) {
@@ -186,7 +187,7 @@ final class TopStream: @unchecked Sendable {
         lastBlockAt = 0
     }
 
-    private func consumeLocked(_ bytes: Data) {
+    func consumeLocked(_ bytes: Data) {
         lineBuffer.append(contentsOf: bytes)
         var lineStart = lineBuffer.startIndex
         while let newlineIndex = lineBuffer[lineStart...].firstIndex(of: Self.newline) {
@@ -215,7 +216,8 @@ final class TopStream: @unchecked Sendable {
     // top's first sample has no previous sample to diff against, so its %CPU and POWER are meaningless.
     private func finishBlockLocked() {
         let now = DispatchTime.now().uptimeNanoseconds
-        let seconds = lastBlockAt > 0 ? Double(now - lastBlockAt) / Self.nanosPerSecond : 0
+        // top never samples faster than its interval, so blocks closer together than that were only held up on the way here.
+        let seconds = lastBlockAt > 0 ? max(Double(now - lastBlockAt) / Self.nanosPerSecond, interval) : 0
         defer {
             lastWakeups = Dictionary(rows.map { ($0.pid, $0.idleWakeups) }, uniquingKeysWith: { _, last in last })
             lastBlockAt = now

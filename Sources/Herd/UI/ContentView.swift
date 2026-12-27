@@ -76,6 +76,8 @@ struct ContentView: View {
         .navigationSubtitle(countSummary)
         .onChange(of: store.requestedSelection, initial: true) { _, requested in
             guard let requested else { return }
+            // The app may have started, or changed, since the window was paused.
+            store.isPaused = false
             scope = .all
             query = ""
             selection = requested
@@ -142,7 +144,8 @@ struct ContentView: View {
     // Reading groups on every pass keeps this view subscribed to new frames even when the cached rows are reused.
     private var visibleRows: [TableRowItem] {
         let groups = store.groups
-        let inputs = RowInputs(scope: scope, isTree: isTree, query: query, sortOrder: sortOrder)
+        let pausedAt = store.isPaused ? store.projectActivity.date : nil
+        let inputs = RowInputs(scope: scope, isTree: isTree, query: query, sortOrder: sortOrder, pausedAt: pausedAt)
         return cache.rows(for: inputs) { inputsChanged in buildRows(groups, inputsChanged: inputsChanged) }
     }
 
@@ -232,10 +235,12 @@ private struct RowInputs: Equatable {
     let isTree: Bool
     let query: String
     let sortOrder: [KeyPathComparator<TableRowItem>]
+    // The time of the reading a paused window shows, so its rows and the numbers above them come from the same one.
+    let pausedAt: Date?
 }
 
 // The table is the most expensive thing Herd draws, so it takes new rows at most this often while the header keeps ticking.
-// A change to scope, search, tree mode or sort rebuilds immediately.
+// A change to scope, search, tree mode, sort or pausing rebuilds immediately.
 @MainActor
 private final class RowCache {
     private static let minimumInterval: TimeInterval = 3

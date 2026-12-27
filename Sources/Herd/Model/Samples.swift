@@ -16,6 +16,8 @@ struct ProcessSample: Sendable, Identifiable, Hashable {
     // The part of memoryBytes squeezed by the compressor or swapped to disk; 0 when Herd couldn't read it.
     var compressedBytes: UInt64 = 0
     var energyWatts: Double
+    // Power worked out from CPU time, as on Intel Macs, is known even without counters.
+    var isPowerEstimated: Bool = false
     var diskReadBps: Double
     var diskWriteBps: Double
     var netInBps: Double
@@ -26,6 +28,8 @@ struct ProcessSample: Sendable, Identifiable, Hashable {
     var isSuspended: Bool
     var isUnavailable: Bool = false
     var hasDetailedCounters: Bool = true
+    // Traffic that never leaves this Mac. It marks a process as active but is no part of its network use.
+    var localNetBps: Double = 0
     var energyImpact: Double = 0
     var idleWakeups: Double = 0
     var cpuSeconds: Double = 0

@@ -23,6 +23,7 @@ enum ProcessEnergy {
         guard totalCPU > 0 else { return }
         for index in samples.indices {
             samples[index].energyWatts = cpuWatts * max(samples[index].cpuPercent, 0) / totalCPU
+            samples[index].isPowerEstimated = true
         }
     }
 

@@ -15,6 +15,55 @@ import Testing
     }
 }
 
+@Suite struct XcodeToolTests {
+    private static let developer = "/Applications/Xcode.app/Contents/Developer"
+    private static let python = "\(developer)/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+
+    private func process(_ pid: pid_t, responsible: pid_t, path: String, arguments: [String] = []) -> ProcessSample {
+        ProcessSample(
+            id: "\(pid)", pid: pid, ppid: 1, responsiblePid: responsible, uid: getuid(), name: (path as NSString).lastPathComponent,
+            path: path, arguments: arguments, startTime: nil, cpuPercent: 0, memoryBytes: 1, energyWatts: 0, diskReadBps: 0,
+            diskWriteBps: 0, netInBps: 0, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
+        )
+    }
+
+    private func groupIDs(_ samples: [ProcessSample]) -> [pid_t: String] {
+        let groups = AppGrouper().group(samples, regularAppPids: [])
+        return Dictionary(uniqueKeysWithValues: groups.flatMap { group in group.pids.map { ($0, group.id) } })
+    }
+
+    @Test func applesPythonIsNotPartOfXcode() {
+        #expect(AppGrouper.outermostBundle(Self.python)?.hasSuffix("/Python3.framework/Versions/3.9/Resources/Python.app") == true)
+        #expect(groupIDs([process(10, responsible: 10, path: Self.python, arguments: ["python3", "/tmp/job.py"])])[10] == "runtime:Python")
+    }
+
+    @Test func developerToolsNobodyClaimsAreNotXcode() {
+        let ids = groupIDs([
+            process(20, responsible: 20, path: "\(Self.developer)/usr/bin/git"),
+            process(21, responsible: 21, path: "\(Self.developer)/Applications/Simulator.app/Contents/MacOS/Simulator"),
+            process(22, responsible: 21, path: "\(Self.developer)/usr/bin/git"),
+        ])
+        #expect(ids[20] == "proc:git")
+        #expect(ids[21]?.hasPrefix("bundle:") == true)
+        #expect(ids[22] == ids[21])
+    }
+}
+
+@Suite struct RetitleTests {
+    @Test func followsACommandLineThatChanges() throws {
+        let grouper = AppGrouper()
+        let titles = [["node", "/opt/homebrew/bin/npx"], ["npm", ""], ["npm exec @playwright/mcp@latest", ""]].map { arguments in
+            let sample = ProcessSample(
+                id: "10", pid: 10, ppid: 1, responsiblePid: 10, uid: getuid(), name: "node", path: "/usr/local/bin/node", arguments: arguments,
+                startTime: nil, cpuPercent: 0, memoryBytes: 1, energyWatts: 0, diskReadBps: 0, diskWriteBps: 0, netInBps: 0, netOutBps: 0,
+                gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
+            )
+            return grouper.group([sample], regularAppPids: []).first?.processes.first?.title
+        }
+        #expect(titles == ["npx", "npm", "@playwright/mcp"])
+    }
+}
+
 @Suite struct RuntimeDetectionTests {
     @Test func detectsInterpretersByExecutableName() {
         #expect(Runtime.detect(executableName: "python3.12") == .python)
@@ -45,6 +94,37 @@ import Testing
         #expect(ScriptLabel.make(runtime: .node, arguments: ["node"], workingDirectory: nil).title == "interactive")
     }
 
+    @Test func leavesAScriptsOwnFlagsAlone() {
+        let title = { (runtime: Runtime, arguments: [String]) in ScriptLabel.make(runtime: runtime, arguments: arguments, workingDirectory: nil).title }
+        #expect(title(.node, ["node", "/x/node_modules/.bin/rollup", "-c", "-w"]) == "rollup")
+        #expect(title(.python, ["python3", "/x/bin/celery", "-A", "app", "worker", "-c", "4"]) == "celery")
+        #expect(title(.python, ["python3", "train.py", "-c", "config.yaml"]) == "train.py")
+        #expect(title(.python, ["python3", "/x/bin/pytest", "-m", "slow"]) == "pytest")
+        #expect(title(.ruby, ["ruby", "bin/rails", "server", "-e", "production"]) == "rails")
+        #expect(title(.node, ["node", "build.js", "--eval"]) == "build.js")
+        #expect(title(.java, ["java", "-cp", "lib/*", "com.example.Main", "-jar", "x.jar"]) == "Main")
+        #expect(title(.python, ["python3", "-W", "ignore", "-m", "pytest", "-m", "slow"]) == "-m pytest")
+        #expect(title(.node, ["node", "--conditions", "node", "worker.js"]) == "worker.js")
+        #expect(title(.python, ["python3", "-u", "-c", "import x", "-m", "y"]) == "inline code")
+    }
+
+    @Test func looksPastTheValueOfAnOption() {
+        let title = { (runtime: Runtime, arguments: [String]) in ScriptLabel.make(runtime: runtime, arguments: arguments, workingDirectory: nil).title }
+        for option in ["--add-opens", "--add-exports", "--add-reads", "--add-modules", "--limit-modules", "--patch-module", "--module-path", "-p", "--class-path"] {
+            #expect(title(.java, ["java", option, "java.base/java.lang=ALL-UNNAMED", "-jar", "/opt/app.jar"]) == "app.jar")
+        }
+        #expect(title(.java, ["java", "--module-path", "mods", "-m", "com.app/com.app.Main"]) == "-m com.app/com.app.Main")
+        for option in ["--input-type", "--env-file", "--env-file-if-exists", "-C", "--disable-warning"] {
+            #expect(title(.node, ["node", option, "value", "-e", "1+1"]) == "inline code")
+        }
+        #expect(title(.ruby, ["ruby", "-I", "lib", "-e", "1"]) == "inline code")
+        #expect(title(.ruby, ["ruby", "-C", "app", "-e", "1"]) == "inline code")
+        #expect(title(.perl, ["perl", "-I", "lib", "-e", "1"]) == "inline code")
+        // Python's -I and Perl's -C take no value.
+        #expect(title(.python, ["python3", "-I", "train.py", "-c", "config.yaml"]) == "train.py")
+        #expect(title(.perl, ["perl", "-C", "report.pl", "-e"]) == "report.pl")
+    }
+
     @Test func skipsFlagsThatTakeValues() {
         let label = ScriptLabel.make(runtime: .node, arguments: ["node", "--require", "ts-node/register", "server.ts"], workingDirectory: nil)
         #expect(label.title == "server.ts")
@@ -62,6 +142,23 @@ import Testing
     @Test func usesRenamedArgvFromNpx() {
         let label = ScriptLabel.make(runtime: .node, arguments: ["npm exec @playwright/mcp@latest", "", ""], workingDirectory: nil)
         #expect(label.title == "@playwright/mcp")
+    }
+
+    @Test func namesNpxByItsPackageBeforeItRenamesItself() {
+        let title = { (arguments: [String]) in ScriptLabel.make(runtime: .node, arguments: arguments, workingDirectory: nil).title }
+        #expect(title(["node", "/opt/homebrew/bin/npx", "-y", "@playwright/mcp@latest"]) == "@playwright/mcp")
+        #expect(title(["node", "/x/lib/node_modules/npm/bin/npx-cli.js", "@playwright/mcp@latest", "--browser", "chrome"]) == "@playwright/mcp")
+        #expect(title(["node", "/opt/homebrew/bin/npx"]) == "npx")
+        #expect(title(["npm", "", "", ""]) == "npm")
+    }
+
+    @Test func neverNamesNpxByAnOptionsValueOrAnAddress() {
+        let title = { (arguments: [String]) in
+            ScriptLabel.make(runtime: .node, arguments: ["node", "/opt/homebrew/bin/npx"] + arguments, workingDirectory: nil).title
+        }
+        #expect(title(["--registry", "https://user:tok3n@npm.example.com/", "pkg"]) == "npx")
+        #expect(title(["-y", "-c", "server --token abc"]) == "npx")
+        #expect(title(["git+https://user:tok3n@example.com/pkg.git"]) == "npx")
     }
 
     @Test func labelsJavaByJarOrClassName() {

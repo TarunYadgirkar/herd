@@ -3,8 +3,6 @@ import Foundation
 import IOKit.pwr_mgt
 
 enum ProcessResources {
-    private static let maxFileDescriptors = 4096
-
     static func workingDirectory(_ pid: pid_t) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
@@ -15,11 +13,27 @@ enum ProcessResources {
         return path.isEmpty ? nil : path
     }
 
-    static func listeningPorts(_ pid: pid_t) -> [UInt16] {
+    // Looks inside every process now, because a tick only reads the ports of dev tools. That takes too long to do each time.
+    static func holders(of port: UInt16, among samples: [ProcessSample]) -> (pids: Set<pid_t>, unchecked: Int) {
+        var pids: Set<pid_t> = []
+        var unchecked = 0
+        for sample in samples {
+            guard let ports = listeningPorts(sample.pid) else {
+                // One that has ended since the sample can't be read either, but it isn't holding anything.
+                if errno == EPERM { unchecked += 1 }
+                continue
+            }
+            if ports.contains(port) { pids.insert(sample.pid) }
+        }
+        return (pids, unchecked)
+    }
+
+    // Nil when the process has ended or macOS won't let Herd look, as with one another user runs.
+    static func listeningPorts(_ pid: pid_t) -> [UInt16]? {
         let fdSize = MemoryLayout<proc_fdinfo>.stride
         let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard bytes > 0 else { return [] }
-        let capacity = min(Int(bytes) / fdSize + 16, maxFileDescriptors)
+        guard bytes > 0 else { return nil }
+        let capacity = Int(bytes) / fdSize + 16
         var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: capacity)
         let filled = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
         guard filled > 0 else { return [] }

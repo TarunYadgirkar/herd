@@ -113,7 +113,7 @@ private struct GeneralSection: View {
 
     private var responsible: String? {
         guard sample.responsiblePid != sample.pid else { return nil }
-        let name = store.groups.lazy.flatMap(\.processes).first { $0.sample.pid == sample.responsiblePid }?.sample.name ?? groupName
+        let name = store.liveGroups.lazy.flatMap(\.processes).first { $0.sample.pid == sample.responsiblePid }?.sample.name ?? groupName
         return name.map { "\($0) (\(sample.responsiblePid))" }
     }
 

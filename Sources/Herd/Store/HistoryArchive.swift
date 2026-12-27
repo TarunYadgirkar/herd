@@ -39,6 +39,20 @@ final class HistoryArchive {
         restore(now: Date())
     }
 
+    // A copy that stands still while the original keeps recording. It shares the original's storage until then.
+    init(copying other: HistoryArchive) {
+        directory = other.directory
+        raw = other.raw
+        minute = other.minute
+        hour = other.hour
+        cores = other.cores
+        ledger = other.ledger
+        ledgerDay = other.ledgerDay
+        wholeMacWattHours = other.wholeMacWattHours
+        revision = other.revision
+        savedRevision = other.revision
+    }
+
     private var fileURL: URL { directory.appending(path: Self.fileName, directoryHint: .notDirectory) }
 
     // `elapsed` is the awake time the frame's counters actually cover; `rateWindow` caps it for network,
@@ -209,13 +223,13 @@ extension HistoryArchive {
         hour = HistoryTier(resolution: Self.hourResolution, retention: Self.hourRetention,
                            restoring: Self.recent(file.hour, within: Self.hourRetention, of: now))
         guard ledgerDay.contains(file.ledgerDay) else { return }
-        ledger = Dictionary(file.ledger.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        ledger = Dictionary(file.ledger.map { ($0.id, $0.droppingImpossibleTotals()) }, uniquingKeysWith: { first, _ in first })
         wholeMacWattHours = file.wholeMacWattHours ?? 0
     }
 
     private static func recent(_ points: [SystemPoint], within window: TimeInterval, of now: Date) -> [SystemPoint] {
         let cutoff = now.addingTimeInterval(-window)
-        return points.filter { $0.date >= cutoff && $0.date <= now }.sorted { $0.date < $1.date }
+        return points.filter { $0.date >= cutoff && $0.date <= now }.sorted { $0.date < $1.date }.map { $0.droppingImpossibleCPU() }
     }
 
     nonisolated private static func write(_ data: Data, to url: URL, in directory: URL) {
@@ -256,12 +270,30 @@ struct UsageSpan {
     let rateWindow: TimeInterval
 }
 
+private extension SystemPoint {
+    // Earlier versions could charge an app for more CPU than every core together has.
+    func droppingImpossibleCPU() -> SystemPoint {
+        var point = self
+        point.contributors?.removeAll { $0.cpu > Double(ProcessInfo.processInfo.processorCount) * 100 }
+        return point
+    }
+}
+
 private extension AppUsage {
     init(_ group: AppGroup, at date: Date) {
         self.init(
             id: group.id, name: group.name, bundlePath: group.bundlePath, cpuSeconds: 0, energyWattHours: 0,
             energyImpactSum: 0, networkBytes: 0, diskBytes: 0, peakMemory: 0, lastSeen: date
         )
+    }
+
+    // Earlier versions could add 2^64 bytes in one reading, and no Mac moves 10 PB in a day.
+    func droppingImpossibleTotals() -> AppUsage {
+        let possible = 0..<1e16
+        var usage = self
+        if !possible.contains(diskBytes) { usage.diskBytes = 0 }
+        if !possible.contains(networkBytes) { usage.networkBytes = 0 }
+        return usage
     }
 
     // CPU, energy, impact and disk are averages over the whole elapsed span, so multiplying by it gives exact totals.

@@ -21,7 +21,7 @@ struct LeftoversSection: View {
                 }
             } else {
                 if report.leftovers.isEmpty {
-                    Text("An open session still uses each copy, so none is safe to stop.")
+                    Text("Each copy may still be in use, so none is safe to stop.")
                         .font(.captionText)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -33,13 +33,12 @@ struct LeftoversSection: View {
 
     private var stopButton: some View {
         let leftovers = report.leftovers
-        let title = leftovers.count == 1 ? "1 leftover" : "\(leftovers.count) leftovers"
         return Button("Stop Leftovers", systemImage: "xmark.circle") {
-            actions.request(.quit, on: leftovers.flatMap(\.members), title: title)
+            actions.stopLeftovers(leftovers)
         }
         .controlSize(.small)
         .disabled(leftovers.isEmpty)
-        .help(leftovers.isEmpty ? "Nothing is idle or orphaned right now" : "Quit every copy that is idle or whose launcher quit")
+        .help(leftovers.isEmpty ? "Nothing is safe to stop right now" : "Quit tools whose app has quit, once idle for 30 minutes")
     }
 
     private var grid: some View {

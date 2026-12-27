@@ -39,6 +39,11 @@ final class RemoteStatsServer: @unchecked Sendable {
         }
     }
 
+    // Without its key the server refuses every device.
+    var lacksKey: Bool {
+        lock.withLock { (sharesStats || acceptsReports) && key == nil }
+    }
+
     private func makeListener() -> NWListener? {
         guard let port = NWEndpoint.Port(rawValue: RemoteNetwork.port) else { return nil }
         let listener: NWListener

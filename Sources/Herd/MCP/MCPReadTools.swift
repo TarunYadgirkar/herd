@@ -6,6 +6,15 @@ struct MCPSnapshot: Sendable {
     let groups: [AppGroup]
     let ledger: ActivityLedger
     let processCount: Int
+    var measuresNetwork = true
+}
+
+extension MCPSnapshot {
+    // The first frame has nothing to compare its counters with, so its rates are all 0 and a busy Mac would sound idle.
+    init?(_ frame: Frame, ledger: ActivityLedger) {
+        guard frame.elapsed != nil else { return nil }
+        self.init(system: frame.system, groups: frame.groups, ledger: ledger, processCount: frame.processCount, measuresNetwork: frame.measuresNetwork)
+    }
 }
 
 struct MCPToolError: Error, Equatable {
@@ -18,15 +27,6 @@ enum MCPFormat {
     private static let megabyte = 1_048_576.0
     private static let gigabyte = 1_073_741_824.0
     private static let maxCommandLength = 300
-    private static let secretWords = ["token", "secret", "password", "passwd", "key", "auth", "credential", "bearer", "cookie", "session"]
-    private static let headerFlags: Set<String> = ["-H", "--header", "-u", "--user"]
-    private static let redacted = "[hidden]"
-    // What a name-based check can't see: logins inside URLs, well-known token shapes, and auth headers.
-    nonisolated(unsafe) private static let secretShapes: [(pattern: Regex<Substring>, replacement: String)] = [
-        (/:\/\/[^\/@\s:]+:[^\/@\s]+@/, "://\(redacted)@"),
-        (/\b(?:sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA|eyJ)[A-Za-z0-9_\-.]{8,}/, redacted),
-        (/(?i)\b(?:authorization|cookie|x-api-key)\s*[:=]\s*\S.*/, redacted),
-    ]
 
     static func round(_ value: Double, places: Int = 1) -> JSONValue {
         guard value.isFinite else { return .null }
@@ -34,7 +34,8 @@ enum MCPFormat {
         return .number((value * scale).rounded() / scale)
     }
 
-    static func megabytes(_ bytes: UInt64) -> JSONValue { round(Double(bytes) / megabyte) }
+    static func megabytes(_ bytes: UInt64) -> JSONValue { megabytes(Double(bytes)) }
+    static func megabytes(_ bytes: Double) -> JSONValue { round(bytes / megabyte) }
     static func gigabytes(_ bytes: UInt64) -> JSONValue { round(Double(bytes) / gigabyte, places: 2) }
     static func kilobytesPerSecond(_ bytesPerSecond: Double) -> JSONValue { round(bytesPerSecond / 1024) }
     static func minutes(_ seconds: TimeInterval?) -> JSONValue { seconds.map { .number(($0 / 60).rounded()) } ?? .null }
@@ -42,35 +43,23 @@ enum MCPFormat {
     static func text(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
     static func time(_ date: Date?) -> JSONValue { date.map { .string($0.formatted(.iso8601)) } ?? .null }
 
-    // Command lines carry API keys and passwords often enough that they are stripped before leaving the Mac for an assistant.
     static func command(_ arguments: [String]) -> String {
-        var hidesNext = false
-        let words = arguments.filter { !$0.isEmpty }.map { argument -> String in
-            if hidesNext {
-                hidesNext = false
-                return redacted
-            }
-            if headerFlags.contains(argument) {
-                hidesNext = true
-                return argument
-            }
-            guard isSecretName(argument) else { return scrub(argument) }
-            if let equals = argument.firstIndex(of: "=") { return argument[...equals] + redacted }
-            if argument.hasPrefix("-") { hidesNext = true }
-            return argument
-        }
-        let joined = words.joined(separator: " ")
+        let joined = CommandRedactor.redact(arguments).filter { !$0.isEmpty }.joined(separator: " ")
         return joined.count > maxCommandLength ? joined.prefix(maxCommandLength) + "…" : joined
     }
 
-    private static func scrub(_ argument: String) -> String {
-        secretShapes.reduce(argument) { text, shape in text.replacing(shape.pattern, with: shape.replacement) }
+    // A script's title is a piece of its command line, where the flag or address that marks a secret may be missing,
+    // so it is made again from the hidden command.
+    static func title(_ title: String, of sample: ProcessSample) -> String {
+        guard let runtime = Runtime.detect(executableName: sample.name),
+              title == ScriptLabel.make(runtime: runtime, arguments: sample.arguments, workingDirectory: sample.workingDirectory).title
+        else { return CommandRedactor.redact([title]).joined() }
+        let shown = CommandRedactor.redact(sample.arguments)
+        return ScriptLabel.make(runtime: runtime, arguments: shown, workingDirectory: sample.workingDirectory).title
     }
 
-    private static func isSecretName(_ argument: String) -> Bool {
-        let name = (argument.split(separator: "=", maxSplits: 1).first.map(String.init) ?? argument).lowercased()
-        guard argument.contains("=") || argument.hasPrefix("-") else { return false }
-        return secretWords.contains { name.contains($0) }
+    static func title(_ copy: ProcessCopy) -> String {
+        title(copy.title, of: copy.members.first { $0.label == copy.title }?.sample ?? copy.root)
     }
 
     static func pressure(_ pressure: MemoryPressure) -> String {
@@ -108,19 +97,40 @@ enum MCPReadTools {
         min(max(arguments["limit"]?.int ?? defaultLimit, 1), MCPToolCatalog.maxLimit)
     }
 
-    static func app(_ group: AppGroup) -> JSONValue {
-        let metrics = group.metrics
-        var fields: [String: JSONValue] = [
-            "id": .string(group.id),
-            "name": .string(group.name),
-            "kind": .string(MCPFormat.kind(group.kind)),
-            "cpu_percent": MCPFormat.round(metrics.cpu),
-            "memory_mb": MCPFormat.megabytes(metrics.memory),
-            "power_watts": MCPFormat.round(metrics.energy, places: 2),
-            "network_kb_per_s": MCPFormat.kilobytesPerSecond(metrics.network),
-            "disk_kb_per_s": MCPFormat.kilobytesPerSecond(metrics.disk),
-            "processes": .number(Double(group.processes.count)),
+    // With its window closed Herd reads less, and 0 would say that a busy app is idle, so what wasn't read is null.
+    static func usage(_ samples: [ProcessSample]) -> [String: JSONValue] {
+        let metrics = samples.reduce(Metrics()) { $0 + Metrics($1) }
+        let isRead = samples.contains { !$0.isUnavailable }
+        return [
+            "cpu_percent": isRead ? MCPFormat.round(metrics.cpu) : .null,
+            "memory_mb": isRead ? MCPFormat.megabytes(metrics.memory) : .null,
+            "power_watts": samples.contains { !$0.lacks(.energy) } ? MCPFormat.round(metrics.energy, places: 2) : .null,
+            "disk_kb_per_s": samples.contains { !$0.lacks(.disk) } ? MCPFormat.kilobytesPerSecond(metrics.disk) : .null,
         ]
+    }
+
+    static func notMeasured(_ groups: [AppGroup], measuresNetwork: Bool = true) -> JSONValue {
+        func count(lacking column: MetricColumn) -> String? {
+            let count = groups.lazy.flatMap(\.processes).count { $0.sample.uid != getuid() && $0.sample.lacks(column) }
+            return count == 0 ? nil : "\(count) macOS \(count == 1 ? "process" : "processes")"
+        }
+        var missing = measuresNetwork ? [] : ["network by app"]
+        if let unread = count(lacking: .cpu) { missing.append("CPU and memory of \(unread)") }
+        var notes = missing.isEmpty ? [] : ["Herd isn't measuring \(missing.joined(separator: " or ")) right now. Opening Herd's window measures it."]
+        if let unpowered = count(lacking: .energy) {
+            notes.append("Power and disk use of \(unpowered) can't be measured until the user turns on Exact stats in Herd's Settings.")
+        }
+        guard !notes.isEmpty else { return .null }
+        return .string((notes + ["Null means not measured, not zero."]).joined(separator: " "))
+    }
+
+    static func app(_ group: AppGroup, measuresNetwork: Bool = true) -> JSONValue {
+        var fields = usage(group.processes.map(\.sample))
+        fields["id"] = .string(group.id)
+        fields["name"] = .string(group.name)
+        fields["kind"] = .string(MCPFormat.kind(group.kind))
+        fields["network_kb_per_s"] = measuresNetwork ? MCPFormat.kilobytesPerSecond(group.metrics.network) : .null
+        fields["processes"] = .number(Double(group.processes.count))
         if let project = group.project { fields["project_folder"] = .string(ScriptLabel.abbreviate(project)) }
         if group.isSuspended { fields["paused"] = true }
         return .object(fields)
@@ -128,13 +138,14 @@ enum MCPReadTools {
 
     static func process(_ member: GroupedProcess, app: String? = nil) -> JSONValue {
         let sample = member.sample
+        let usage = usage([sample])
         var fields: [String: JSONValue] = [
             "pid": .number(Double(sample.pid)),
             "name": .string(sample.name),
-            "title": .string(member.title),
-            "cpu_percent": MCPFormat.round(sample.cpuPercent),
-            "memory_mb": MCPFormat.megabytes(sample.memoryBytes),
-            "power_watts": MCPFormat.round(sample.energyWatts, places: 2),
+            "title": .string(MCPFormat.title(member.title, of: sample)),
+            "cpu_percent": usage["cpu_percent"] ?? .null,
+            "memory_mb": usage["memory_mb"] ?? .null,
+            "power_watts": usage["power_watts"] ?? .null,
             "command": .string(MCPFormat.command(sample.arguments)),
             "started": MCPFormat.time(sample.startTime),
         ]
@@ -146,22 +157,13 @@ enum MCPReadTools {
         return .object(fields)
     }
 
-    private static func value(_ metrics: Metrics, for key: String) -> Double {
-        switch key {
-        case "memory": Double(metrics.memory)
-        case "energy": metrics.energy
-        case "network": metrics.network
-        case "disk": metrics.disk
-        default: metrics.cpu
-        }
-    }
-
     static func ranked(_ groups: [AppGroup], by key: String, limit: Int) -> [AppGroup] {
-        Array(groups.sorted { value($0.metrics, for: key) > value($1.metrics, for: key) }.prefix(limit))
+        let column = MetricColumn(rawValue: key) ?? .cpu
+        return Array(groups.sorted { $0.reading(column) ?? -1 > $1.reading(column) ?? -1 }.prefix(limit))
     }
 
-    private static func leaderList(_ groups: [AppGroup], by key: String, field: String, format: (Metrics) -> JSONValue) -> JSONValue {
-        .array(ranked(groups, by: key, limit: leaders).map { ["name": .string($0.name), field: format($0.metrics)] })
+    private static func leaderList(_ groups: [AppGroup], by key: String, field: String) -> JSONValue {
+        .array(ranked(groups, by: key, limit: leaders).map { ["name": .string($0.name), field: app($0)[field] ?? .null] })
     }
 
     static func battery(_ info: BatteryInfo?) -> JSONValue {
@@ -200,9 +202,10 @@ enum MCPReadTools {
             "disk_kb_per_s": ["read": MCPFormat.kilobytesPerSecond(system.diskReadBps), "write": MCPFormat.kilobytesPerSecond(system.diskWriteBps)],
             "uptime_hours": MCPFormat.round(system.uptime / 3600),
             "process_count": .number(Double(snapshot.processCount)),
-            "top_cpu": leaderList(snapshot.groups, by: "cpu", field: "cpu_percent") { MCPFormat.round($0.cpu) },
-            "top_memory": leaderList(snapshot.groups, by: "memory", field: "memory_mb") { MCPFormat.megabytes($0.memory) },
-            "top_power": leaderList(snapshot.groups, by: "energy", field: "power_watts") { MCPFormat.round($0.energy, places: 2) },
+            "top_cpu": leaderList(snapshot.groups, by: "cpu", field: "cpu_percent"),
+            "top_memory": leaderList(snapshot.groups, by: "memory", field: "memory_mb"),
+            "top_power": leaderList(snapshot.groups, by: "energy", field: "power_watts"),
+            "not_measured": notMeasured(snapshot.groups),
         ]
         if let gpu = system.gpuUtilization { fields["gpu_percent"] = MCPFormat.round(gpu * 100) }
         if let disk {
@@ -215,7 +218,8 @@ enum MCPReadTools {
         let system = snapshot.system
         var fields: [String: JSONValue] = [
             "has_battery": .bool(system.batteryDetails != nil || system.battery != nil),
-            "top_power": leaderList(snapshot.groups, by: "energy", field: "power_watts") { MCPFormat.round($0.energy, places: 2) },
+            "top_power": leaderList(snapshot.groups, by: "energy", field: "power_watts"),
+            "not_measured": notMeasured(snapshot.groups),
             "whole_mac_watts": MCPFormat.optional(system.power?.systemWatts ?? system.sensors?.systemWatts),
             "accessories": .array(system.deviceBatteries.map(accessory)),
         ]
@@ -257,32 +261,41 @@ enum MCPReadTools {
         guard MCPToolCatalog.sortKeys.contains(key) else {
             throw MCPToolError("sort_by must be one of: \(MCPToolCatalog.sortKeys.joined(separator: ", ")).")
         }
-        return ["sorted_by": .string(key), "apps": .array(ranked(snapshot.groups, by: key, limit: limit(arguments)).map(app))]
+        return [
+            "sorted_by": .string(key),
+            "apps": .array(ranked(snapshot.groups, by: key, limit: limit(arguments)).map { app($0, measuresNetwork: snapshot.measuresNetwork) }),
+            "not_measured": notMeasured(snapshot.groups, measuresNetwork: snapshot.measuresNetwork),
+        ]
     }
 
-    // An id or exact name wins; otherwise the text has to pick out exactly one app, so a vague name never quits the wrong thing.
-    static func resolve(_ name: String, in groups: [AppGroup]) throws -> AppGroup {
-        let wanted = name.trimmingCharacters(in: .whitespaces).lowercased()
+    // An id or exact name wins. Part of a name, or other capitals, is enough to read about the one app it picks out, but never
+    // to act on it: with Codex closed, "Codex" picks out only Codex Computer Use, and "Claude" the claude command.
+    static func resolve(_ name: String, in groups: [AppGroup], toAct: Bool = false) throws -> AppGroup {
+        let typed = name.trimmingCharacters(in: .whitespaces)
+        let wanted = typed.lowercased()
         guard !wanted.isEmpty else { throw MCPToolError("Give the app's name.") }
         if let exact = groups.first(where: { $0.id == name }) { return exact }
         let named = groups.filter { $0.name.lowercased() == wanted }
         let matches = named.isEmpty ? groups.filter { $0.name.lowercased().contains(wanted) } : named
-        if matches.count == 1 { return matches[0] }
+        let isExact = matches.contains { $0.name == typed }
+        if matches.count == 1, isExact || !toAct { return matches[0] }
         guard !matches.isEmpty else { throw MCPToolError("No running app matches \"\(name)\". Call top_apps to see what is running.") }
         let choices = matches.prefix(8).map { "\($0.name) (id \($0.id))" }.joined(separator: ", ")
+        if toAct, !isExact { throw MCPToolError("No running app is named \"\(name)\". Close matches: \(choices). Use the full name or the id.") }
         throw MCPToolError("\"\(name)\" matches more than one app: \(choices). Use the id.")
     }
 
-    static func resolveApp(_ arguments: JSONValue, in groups: [AppGroup]) throws -> AppGroup {
+    static func resolveApp(_ arguments: JSONValue, in groups: [AppGroup], toAct: Bool = false) throws -> AppGroup {
         guard let name = arguments["app"]?.string else { throw MCPToolError("Give the app's name in \"app\".") }
-        return try resolve(name, in: groups)
+        return try resolve(name, in: groups, toAct: toAct)
     }
 
     static func appDetails(_ snapshot: MCPSnapshot, arguments: JSONValue) throws -> JSONValue {
         let group = try resolveApp(arguments, in: snapshot.groups)
         let members = group.processes.sorted { $0.sample.memoryBytes > $1.sample.memoryBytes }
         return [
-            "app": app(group),
+            "app": app(group, measuresNetwork: snapshot.measuresNetwork),
+            "not_measured": notMeasured([group], measuresNetwork: snapshot.measuresNetwork),
             "can_quit": .bool(ProcessActions.canAct(on: group, action: .quit)),
             "can_pause": .bool(ProcessActions.canAct(on: group, action: .suspend)),
             "processes": .array(members.prefix(MCPToolCatalog.maxLimit).map { process($0) }),
@@ -294,23 +307,32 @@ enum MCPReadTools {
         let port = arguments["port"]?.int.flatMap(UInt16.init(exactly:))
         let pid = arguments["pid"]?.int.flatMap(pid_t.init(exactly:))
         guard query?.isEmpty == false || port != nil || pid != nil else { throw MCPToolError("Give a query, a port or a pid.") }
-        var found: [JSONValue] = []
-        for group in snapshot.groups {
-            for member in group.processes where matches(member, query: query, port: port, pid: pid) {
-                found.append(process(member, app: group.name))
-            }
+        let holders = port.map { ProcessResources.holders(of: $0, among: snapshot.groups.flatMap { $0.processes.map(\.sample) }) }
+        let found = snapshot.groups.flatMap { group in
+            group.processes.filter { matches($0, query: query, holders: holders?.pids, pid: pid) }.map { (member: $0, app: group.name) }
         }
-        let limit = limit(arguments)
-        return ["matches": .number(Double(found.count)), "processes": .array(Array(found.prefix(limit)))]
+        var result: [String: JSONValue] = [
+            "matches": .number(Double(found.count)),
+            "processes": .array(found.prefix(limit(arguments)).map { process($0.member, app: $0.app) }),
+            "not_measured": notMeasured(snapshot.groups),
+        ]
+        if let holders, holders.pids.isEmpty, holders.unchecked > 0 {
+            let processes = holders.unchecked == 1 ? "1 process" : "\(holders.unchecked) processes"
+            result["note"] = .string("Herd can't check \(processes) run by macOS or another user, so the port may still be in use.")
+        }
+        return .object(result)
     }
 
-    private static func matches(_ member: GroupedProcess, query: String?, port: UInt16?, pid: pid_t?) -> Bool {
+    private static func matches(_ member: GroupedProcess, query: String?, holders: Set<pid_t>?, pid: pid_t?) -> Bool {
         let sample = member.sample
         if let pid, sample.pid != pid { return false }
-        if let port, !sample.listeningPorts.contains(port) { return false }
+        if let holders, !holders.contains(sample.pid) { return false }
         guard let query, !query.isEmpty else { return true }
-        // Searching the hidden text as well would let a caller guess a secret one character at a time.
-        let haystack = [sample.name, member.title, MCPFormat.command(sample.arguments), sample.workingDirectory ?? ""]
-        return haystack.contains { $0.lowercased().contains(query) }
+        func isIn(_ text: String) -> Bool { text.lowercased().contains(query) }
+        if isIn(sample.name) || isIn(sample.workingDirectory ?? "") { return true }
+        // Hiding secrets is slow, so it is only done where the query might be. What is shown then decides, because a match in
+        // the hidden text would let a caller guess a secret one character at a time.
+        guard isIn(([member.title] + sample.arguments).filter { !$0.isEmpty }.joined(separator: " ")) else { return false }
+        return isIn(MCPFormat.title(member.title, of: sample)) || isIn(MCPFormat.command(sample.arguments))
     }
 }

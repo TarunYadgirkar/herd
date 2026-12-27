@@ -13,7 +13,7 @@ struct InspectorView: View {
             InspectorContent(
                 group: group,
                 history: store.history(for: group.id),
-                interval: store.interval.rawValue,
+                interval: store.windowInterval.rawValue,
                 highlightedID: processID
             )
         } else {
@@ -170,13 +170,15 @@ private struct LiveNumbersSection: View {
     var body: some View {
         let metrics = group.metrics
         VStack(spacing: Theme.itemSpacing) {
-            MemoryBreakdown(memory: metrics.memory, inRAM: metrics.inRAM, isApproximate: group.hasApproximateData)
-                .padding(Theme.innerPadding)
-                .surface()
+            if group.reading(.memory) != nil {
+                MemoryBreakdown(memory: metrics.memory, inRAM: metrics.inRAM, isApproximate: group.hasApproximateData)
+                    .padding(Theme.innerPadding)
+                    .surface()
+            }
             Grid(horizontalSpacing: Theme.itemSpacing, verticalSpacing: Theme.itemSpacing) {
                 ForEach(rows, id: \.self) { row in
                     GridRow {
-                        ForEach(row) { MetricTile(column: $0, value: $0.value(metrics), isApproximate: group.hasApproximateData && $0 == .cpu) }
+                        ForEach(row) { MetricTile(column: $0, value: group.reading($0), isApproximate: group.hasApproximateData && $0 == .cpu) }
                     }
                 }
             }
@@ -191,19 +193,27 @@ private struct LiveNumbersSection: View {
 
 private struct MetricTile: View {
     let column: MetricColumn
-    let value: Double
+    let value: Double?
     let isApproximate: Bool
+
+    private var text: String? { value.map { (isApproximate ? "≈ " : "") + column.format($0) } }
+
+    private var color: AnyShapeStyle {
+        guard let value else { return AnyShapeStyle(.tertiary) }
+        return AnyShapeStyle(column.heat(value) >= 0.66 ? Theme.hotText : .primary)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(column.title)
                 .font(.captionText)
                 .foregroundStyle(.secondary)
-            Text((isApproximate ? "≈ " : "") + column.format(value))
+            Text(text ?? "–")
                 .font(.displaySmall)
-                .foregroundStyle(column.heat(value) >= 0.66 ? Theme.hotText : .primary)
+                .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+                .accessibilityLabel(text ?? "Not available")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Theme.innerPadding)
@@ -220,9 +230,7 @@ private struct HistorySection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.groupSpacing) {
             HistoryChart(title: "CPU", values: history.cpu.values, interval: interval, minimumCeiling: 10, format: Format.percent)
-            HistoryChart(title: "Memory", values: history.memory.values, interval: interval, minimumCeiling: 64_000_000) {
-                Format.bytes(UInt64(max($0, 0)))
-            }
+            HistoryChart(title: "Memory", values: history.memory.values, interval: interval, minimumCeiling: 64_000_000, format: Format.bytes)
         }
     }
 }
@@ -429,9 +437,9 @@ private struct ProcessRow: View {
             }
             if sample.isSuspended { PausedGlyph() }
             Spacer(minLength: Theme.itemSpacing)
-            Text(Format.percent(sample.cpuPercent))
+            Text(sample.isUnavailable ? "–" : Format.percent(sample.cpuPercent))
                 .frame(width: Self.cpuWidth, alignment: .trailing)
-            Text(Format.bytes(sample.memoryBytes))
+            Text(sample.isUnavailable ? "–" : Format.bytes(sample.memoryBytes))
                 .frame(width: Self.memoryWidth, alignment: .trailing)
         }
         .font(.metricSmall)

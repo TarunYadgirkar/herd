@@ -12,7 +12,8 @@ final class SystemSampler {
     private let pageSize: UInt64
     private let memoryTotal: UInt64 = Sysctl.read("hw.memsize", as: UInt64(0)) ?? 0
 
-    private var lastInstant: ContinuousClock.Instant?
+    private var networkReadAt: ContinuousClock.Instant?
+    private var diskReadAt: ContinuousClock.Instant?
     private var lastCPUTicks: CPUTicks?
     private var lastCoreTicks: [CPUTicks] = []
     private var lastInterfaceBytes: [String: InterfaceBytes] = [:]
@@ -30,21 +31,24 @@ final class SystemSampler {
     }
 
     func sample() -> SystemSnapshot {
-        let now = clock.now
-        let elapsed = lastInstant.map { Self.seconds(now - $0) } ?? 0
-        lastInstant = now
-
         var snapshot = SystemSnapshot()
         fillCPU(&snapshot)
         fillCores(&snapshot)
         fillMemory(&snapshot)
-        fillNetwork(&snapshot, elapsed: elapsed)
-        fillDisk(&snapshot, elapsed: elapsed)
+        fillNetwork(&snapshot)
+        fillDisk(&snapshot)
         snapshot.loadAverage = Self.loadAverage()
         snapshot.gpuUtilization = Self.gpuUtilization()
         snapshot.thermal = ProcessInfo.processInfo.thermalState
         snapshot.uptime = ProcessInfo.processInfo.systemUptime
         return snapshot
+    }
+
+    // Timed as each set of counters arrives, because the calls that fetch them can wait seconds on a busy Mac.
+    private func elapsed(since last: inout ContinuousClock.Instant?) -> Double {
+        let now = clock.now
+        defer { last = now }
+        return last.map { Self.seconds(now - $0) } ?? 0
     }
 
     private static func seconds(_ duration: Duration) -> Double {
@@ -193,8 +197,9 @@ extension SystemSampler {
     // Tunnels (VPNs) re-carry traffic that already crossed a physical interface, so counting them would double it.
     private static let skippedInterfacePrefixes = ["lo", "utun", "ipsec", "ppp", "gif", "stf"]
 
-    private func fillNetwork(_ snapshot: inout SystemSnapshot, elapsed: Double) {
+    private func fillNetwork(_ snapshot: inout SystemSnapshot) {
         let current = interfaceBytes()
+        let elapsed = elapsed(since: &networkReadAt)
         defer { lastInterfaceBytes = current }
         var input: UInt64 = 0
         var output: UInt64 = 0
@@ -254,8 +259,9 @@ private struct DiskBytes {
 }
 
 extension SystemSampler {
-    private func fillDisk(_ snapshot: inout SystemSnapshot, elapsed: Double) {
+    private func fillDisk(_ snapshot: inout SystemSnapshot) {
         let current = Self.diskBytes()
+        let elapsed = elapsed(since: &diskReadAt)
         defer { lastDiskBytes = current }
         guard let old = lastDiskBytes else { return }
         let read = current.read > old.read ? current.read - old.read : 0
@@ -267,11 +273,20 @@ extension SystemSampler {
     private static func diskBytes() -> DiskBytes {
         var total = DiskBytes()
         forEachService(matching: "IOBlockStorageDriver") { service in
-            guard let stats = dictionaryProperty(service, "Statistics") else { return }
+            guard !isDiskImage(service), let stats = dictionaryProperty(service, "Statistics") else { return }
             total.read += (stats["Bytes (Read)"] as? NSNumber)?.uint64Value ?? 0
             total.written += (stats["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0
         }
         return total
+    }
+
+    // A mounted disk image has a driver of its own, but its data is a file, so real reads already show on the disk holding it.
+    private static func isDiskImage(_ driver: io_object_t) -> Bool {
+        let device = IORegistryEntrySearchCFProperty(
+            driver, kIOServicePlane, "Device Characteristics" as CFString, kCFAllocatorDefault,
+            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+        ) as? [String: Any]
+        return device?["Product Name"] as? String == "Disk Image"
     }
 
     private static func gpuUtilization() -> Double? {

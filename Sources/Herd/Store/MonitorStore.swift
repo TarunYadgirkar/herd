@@ -15,6 +15,8 @@ enum UpdateInterval: Double, CaseIterable, Identifiable {
         case .relaxed: "Every 5 seconds"
         }
     }
+
+    var historySamples: Int { min(Int(Series.window / rawValue), Series.capacity) }
 }
 
 @MainActor
@@ -23,7 +25,7 @@ final class MonitorStore {
     private static let warmUpDelay = Duration.milliseconds(700)
     private static let historySaveInterval: TimeInterval = 300
     private static let timerTolerance = 0.1
-    // A frame arriving more than this many intervals late means sampling paused or the Mac slept.
+    // A frame arriving more than this many intervals late means sampling stalled or the Mac slept.
     static let gapIntervals = 3.0
     static let alertGapFloor: TimeInterval = 30
 
@@ -32,20 +34,41 @@ final class MonitorStore {
         var memoryUsed: UInt64 = 0
     }
 
+    // What the main window showed when the user paused it. Sampling, history, alerts and everything outside that window carry on.
+    private struct PausedWindow {
+        let groups: [AppGroup]
+        let system: SystemSnapshot
+        let projectActivity: ActivityLedger
+        let systemHistory: SystemHistory
+        let groupHistories: [String: GroupHistory]
+        let archive: HistoryArchive
+        let interval: UpdateInterval
+    }
+
     private(set) var headline = Headline()
-    private(set) var groups: [AppGroup] = []
-    private(set) var system = SystemSnapshot()
+    private(set) var liveGroups: [AppGroup] = []
+    private(set) var liveSystem = SystemSnapshot()
     // Histories are kept once and mutated in place; this revision is what tells views they changed.
     private(set) var historyRevision = 0
     private(set) var processCount = 0
     private(set) var hasFirstFrame = false
-    private(set) var projectActivity = ActivityLedger()
-    let archive = HistoryArchive()
+    private var liveProjectActivity = ActivityLedger()
+    private var paused: PausedWindow?
+    let archive: HistoryArchive
     @ObservationIgnored let alerts = AlertMonitor()
     @ObservationIgnored let dockGraph = DockTileGraph()
     @ObservationIgnored private let projectTracker = ProjectTracker()
 
-    var isPaused = false
+    var isPaused: Bool {
+        get { paused != nil }
+        set {
+            if newValue { pauseWindow() } else { paused = nil }
+        }
+    }
+    // Pausing only means something while the main window is open, and one left paused would open again later on numbers from hours ago.
+    var isMainWindowOpen = false {
+        didSet { if !isMainWindowOpen { isPaused = false } }
+    }
     var requestedSelection: String?
     var powerMode: PowerMode {
         didSet {
@@ -66,15 +89,16 @@ final class MonitorStore {
     private var isDetailVisible: Bool { !visibleSurfaces.isEmpty && !isScreenAway }
     @ObservationIgnored private var latestFrame: Frame?
     @ObservationIgnored private var groupHistories: [String: GroupHistory] = [:]
-    @ObservationIgnored private var liveSystemHistory = SystemHistory()
+    @ObservationIgnored private var recordedSystem = SystemHistory()
     @ObservationIgnored private var workspaceObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var lastHistorySave = Date()
 
-    init() {
+    init(archive: HistoryArchive = HistoryArchive()) {
+        self.archive = archive
         let mode = UserDefaults.standard.string(forKey: PowerMode.key).flatMap(PowerMode.init) ?? PowerMode.standard
         powerMode = mode
         effort = mode.effort(onBattery: PowerSource.isOnBattery, lowPowerMode: PowerSource.isLowPowerMode)
-        liveSystemHistory = SystemHistory(capacity: historySamples)
+        recordedSystem = SystemHistory(capacity: historySamples)
     }
 
     func start() {
@@ -122,9 +146,7 @@ final class MonitorStore {
         Task { await refresh(force: true) }
     }
 
-    var historySamples: Int {
-        min(Int(Series.window / interval.rawValue), Series.capacity)
-    }
+    var historySamples: Int { interval.historySamples }
 
     // Actions must target what is running now, even while per-app publishing is paused because no window is visible.
     func liveGroup(id: String) -> AppGroup? {
@@ -140,8 +162,24 @@ final class MonitorStore {
 
     // What assistants read over MCP: the newest frame, which keeps updating while no window is open.
     var mcpSnapshot: MCPSnapshot? {
-        guard let latestFrame else { return nil }
-        return MCPSnapshot(system: latestFrame.system, groups: latestFrame.groups, ledger: projectTracker.ledger, processCount: latestFrame.processCount)
+        latestFrame.flatMap { MCPSnapshot($0, ledger: projectTracker.ledger) }
+    }
+
+    // The main window reads these, which stand still while it is paused; everything else reads the live ones.
+    var groups: [AppGroup] { paused?.groups ?? liveGroups }
+    var system: SystemSnapshot { paused?.system ?? liveSystem }
+    var projectActivity: ActivityLedger { paused?.projectActivity ?? liveProjectActivity }
+    var systemHistory: SystemHistory { paused?.systemHistory ?? liveSystemHistory }
+    var windowArchive: HistoryArchive { paused?.archive ?? archive }
+    var windowInterval: UpdateInterval { paused?.interval ?? interval }
+
+    private func pauseWindow() {
+        // Rows wait while something covers the window, and would otherwise be older than the numbers above them.
+        publishDetail()
+        paused = PausedWindow(
+            groups: liveGroups, system: liveSystem, projectActivity: liveProjectActivity, systemHistory: recordedSystem,
+            groupHistories: groupHistories, archive: HistoryArchive(copying: archive), interval: interval
+        )
     }
 
     func group(id: String?) -> AppGroup? {
@@ -149,23 +187,22 @@ final class MonitorStore {
         return groups.first { $0.id == id }
     }
 
-    var systemHistory: SystemHistory {
+    var liveSystemHistory: SystemHistory {
         _ = historyRevision
-        return liveSystemHistory
+        return recordedSystem
     }
 
     func history(for id: String) -> GroupHistory {
-        _ = historyRevision
+        if !isPaused { _ = historyRevision }
         return currentHistory(for: id)
     }
 
     // Doesn't subscribe the caller, so the table's trend cells redraw only when its rows do.
     func currentHistory(for id: String) -> GroupHistory {
-        groupHistories[id] ?? GroupHistory(capacity: historySamples)
+        (paused?.groupHistories ?? groupHistories)[id] ?? GroupHistory(capacity: historySamples)
     }
 
     private func refresh(force: Bool = false) async {
-        guard force || !isPaused else { return }
         let frame = await engine.tick(regularAppPids: currentRegularAppPids())
         apply(frame, recordsHistory: !force)
     }
@@ -232,7 +269,7 @@ final class MonitorStore {
     }
 
     // Forced frames cover a shorter window than the update interval, so they'd skew the evenly spaced history.
-    private func apply(_ frame: Frame, recordsHistory: Bool) {
+    func apply(_ frame: Frame, recordsHistory: Bool) {
         if hasFirstFrame {
             let elapsed = frame.elapsed ?? interval.rawValue
             let rateWindow = min(elapsed, interval.rawValue * Self.gapIntervals)
@@ -248,19 +285,22 @@ final class MonitorStore {
         latestFrame = frame
         // System readings are cheap to publish and the charts beside them redraw from the archive every tick,
         // so they're always published; otherwise a page's current value freezes while its graph keeps moving.
-        system = frame.system
-        projectTracker.record(frame.groups, at: frame.date)
+        liveSystem = frame.system
+        projectTracker.record(frame.groups, measuresNetwork: frame.measuresNetwork, at: frame.date)
         dockGraph.update(cpu: frame.system.cpuTotal)
         let nextHeadline = Headline(cpu: frame.system.cpuTotal, memoryUsed: frame.system.memoryUsed)
         if nextHeadline != headline { headline = nextHeadline }
         // A window opened where it can't be seen yet (another Space, behind a full-screen app) still gets one set of rows,
         // so it never claims there are no processes; after that, per-app data waits until someone can see it.
-        if isDetailVisible || groups.isEmpty { publishDetail() }
+        if isDetailVisible || liveGroups.isEmpty { publishDetail() }
+        // Refresh Now also moves a paused window on to the newest numbers.
+        if isPaused && !recordsHistory { pauseWindow() }
         hasFirstFrame = true
     }
 
     private func saveHistoryIfDue(at date: Date) {
-        guard date.timeIntervalSince(lastHistorySave) >= Self.historySaveInterval else { return }
+        // The time since the last save is below zero once the clock has been set back.
+        guard !(0..<Self.historySaveInterval).contains(date.timeIntervalSince(lastHistorySave)) else { return }
         lastHistorySave = date
         archive.save()
     }
@@ -268,12 +308,12 @@ final class MonitorStore {
     // The newest sample even while no window shows it, for sharing with the user's other Macs.
     var latestSystem: SystemSnapshot? { latestFrame?.system }
 
-    private func publishDetail() {
+    func publishDetail() {
         guard let latestFrame else { return }
-        groups = latestFrame.groups
+        liveGroups = latestFrame.groups
         processCount = latestFrame.processCount
         historyRevision += 1
-        projectActivity = projectTracker.ledger
+        liveProjectActivity = projectTracker.ledger
     }
 
     // The first frame has no previous counters, so its rates are all zero and would drag every sparkline down.
@@ -284,12 +324,12 @@ final class MonitorStore {
         for group in frame.groups {
             groupHistories[group.id, default: GroupHistory(capacity: capacity)].append(group.metrics)
         }
-        liveSystemHistory.append(frame.system)
+        recordedSystem.append(frame.system)
     }
 
     private func resizeHistory() {
         let capacity = historySamples
-        liveSystemHistory.resize(to: capacity)
+        recordedSystem.resize(to: capacity)
         for id in groupHistories.keys { groupHistories[id]?.resize(to: capacity) }
         historyRevision += 1
     }

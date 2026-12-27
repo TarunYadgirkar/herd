@@ -17,7 +17,7 @@ struct HerdApp: App {
                 .environment(store)
                 .environment(actions)
                 .environment(AppDelegate.remote)
-                .environment(\.historySamples, store.historySamples)
+                .environment(\.historySamples, store.windowInterval.historySamples)
                 .frame(minWidth: 960, minHeight: 540)
                 .task { store.start() }
         }
@@ -106,18 +106,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let action = response.actionIdentifier
-        let groupID = response.notification.request.content.userInfo[AlertAction.groupKey] as? String
+        let userInfo = response.notification.request.content.userInfo
+        let groupID = userInfo[AlertAction.groupKey] as? String
+        let processIDs = userInfo[AlertAction.processesKey] as? [String] ?? []
         await MainActor.run {
             guard let groupID else {
                 MainWindowOpener.open()
                 return
             }
             switch action {
-            case AlertAction.quit:
-                guard let group = Self.store.liveGroup(id: groupID), ProcessActions.canAct(on: group) else { return }
-                _ = ProcessActions.perform(.quit, on: group)
             case AlertAction.ignore:
                 AlertSettings.ignore(groupID)
+            case AlertAction.quit:
+                // When nothing the alert was about is left, Herd opens on what is running there now instead of stopping it.
+                guard let group = Self.store.liveGroup(id: groupID),
+                      let target = AlertAction.quitTarget(in: group, processIDs: processIDs),
+                      ProcessActions.perform(.quit, on: target).succeeded > 0 else { fallthrough }
             default:
                 Self.store.requestedSelection = groupID
                 MainWindowOpener.open()
@@ -158,6 +162,7 @@ struct HerdCommands: Commands {
                 .keyboardShortcut("f", modifiers: [.command, .option])
             Button(store.isPaused ? "Resume Updates" : "Pause Updates") { store.isPaused.toggle() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!store.isMainWindowOpen)
             Button("Refresh Now") { store.refreshNow() }
                 .keyboardShortcut("r")
         }

@@ -85,7 +85,8 @@ private func makeProject(_ root: URL, marker: String) throws {
 }
 
 @Suite(.serialized) struct PauseRecoveryTests {
-    @Test func resumesProcessesHerdPausedWhenAskedToRecover() async throws {
+    // The list of paused processes is shared, so this must not wait where another test that pauses something could run.
+    @MainActor @Test func resumesProcessesHerdPausedWhenAskedToRecover() throws {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/bin/sleep")
         child.arguments = ["30"]
@@ -95,10 +96,10 @@ private func makeProject(_ root: URL, marker: String) throws {
         let kernel = try #require(KernelProcessList.process(pid))
         let target = sample(pid: pid, name: "sleep", path: "/bin/sleep", arguments: ["sleep", "30"], cwd: nil, startTime: kernel.startTime)
         #expect(ProcessActions.perform(.suspend, on: target).succeeded == 1)
-        try await Task.sleep(for: .milliseconds(100))
+        usleep(100_000)
         #expect(KernelProcessList.process(pid)?.isStopped == true)
         #expect(PauseLedger.resumeAll() == 1)
-        try await Task.sleep(for: .milliseconds(100))
+        usleep(100_000)
         #expect(KernelProcessList.process(pid)?.isStopped == false)
     }
 }
@@ -117,17 +118,168 @@ private func makeProject(_ root: URL, marker: String) throws {
         )
     }
 
-    @Test func neverOffersALiveSessionsNewestCopy() throws {
+    @Test func neverOffersALiveSessionsCopies() throws {
         let hour: TimeInterval = 3_600
         let sets = ProjectInsights.duplicates(in: [
             copy(pid: 1001, session: 500, started: 10, idle: hour),
             copy(pid: 1002, session: 500, started: 20, idle: hour),
             copy(pid: 1003, session: 600, started: 30, idle: hour),
-            copy(pid: 1004, session: 700, started: 40, idle: 0, orphan: true),
+            copy(pid: 1004, session: 1, started: 40, idle: hour, orphan: true),
+            copy(pid: 1005, session: 1, started: 50, idle: 0, orphan: true),
+            copy(pid: 1006, session: 700, started: 60, idle: hour, orphan: true),
         ])
         let copies = try #require(sets.first).copies
         let safe = Set(copies.filter { $0.isSafeToStop }.map(\.root.pid))
-        #expect(safe == [1001, 1004])
+        #expect(safe == [1004])
+    }
+}
+
+@Suite(.serialized) struct AlertQuitTests {
+    private func startSleep() throws -> (child: Process, sample: ProcessSample) {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        return (child, try running(child.processIdentifier, name: "sleep"))
+    }
+
+    private func running(_ pid: pid_t, name: String) throws -> ProcessSample {
+        let started = try #require(KernelProcessList.process(pid)).startTime
+        return sample(pid: pid, name: name, path: "/bin/\(name)", arguments: [name], cwd: nil, startTime: started)
+    }
+
+    private func scripts(_ samples: [ProcessSample], project: String? = nil) -> AppGroup {
+        AppGroup(
+            id: project.map { "project:\($0)" } ?? "runtime:Python|com.apple.Terminal", name: "Python (via Terminal)", kind: .background, bundlePath: nil,
+            runtime: .python, mainPid: nil, processes: samples.map { GroupedProcess(sample: $0, title: "job.py", subtitle: nil) },
+            metrics: Metrics(), project: project
+        )
+    }
+
+    private func processIDs(rememberedFor group: AppGroup) -> [String] {
+        AlertAction.userInfo(for: group)["processIDs"] as? [String] ?? []
+    }
+
+    @MainActor @Test func quittingFromAnOldAlertSparesANewRunInTheSameGroup() throws {
+        let first = try startSleep()
+        let alerted = processIDs(rememberedFor: scripts([first.sample]))
+        first.child.terminate()
+        first.child.waitUntilExit()
+        let second = try startSleep()
+        defer { second.child.terminate() }
+        if let target = AlertAction.quitTarget(in: scripts([second.sample]), processIDs: alerted) {
+            _ = ProcessActions.perform(.quit, on: target)
+        }
+        usleep(200_000)
+        #expect(second.child.isRunning)
+    }
+
+    @MainActor @Test func quittingStopsOnlyTheProcessesTheAlertWasAbout() throws {
+        let first = try startSleep()
+        let second = try startSleep()
+        defer { [first, second].forEach { $0.child.terminate() } }
+        for project in [nil, "/Users/x/code/app"] as [String?] {
+            let alerted = processIDs(rememberedFor: scripts([first.sample], project: project))
+            let target = try #require(AlertAction.quitTarget(in: scripts([first.sample, second.sample], project: project), processIDs: alerted))
+            #expect(target.pids == [first.sample.pid])
+        }
+        let target = try #require(AlertAction.quitTarget(in: scripts([first.sample]), processIDs: [first.sample.id]))
+        #expect(ProcessActions.perform(.quit, on: target).succeeded == 1)
+        first.child.waitUntilExit()
+        #expect(second.child.isRunning)
+    }
+
+    // A script that runs one job after another is on a later job than the alert named by the time Quit App is clicked.
+    // The shell between them stands for npm's, which is filed outside the project's group.
+    @MainActor @Test func quittingAlsoStopsTheJobAnAlertedScriptHasStartedSince() throws {
+        let script = Process()
+        let output = Pipe()
+        script.executableURL = URL(fileURLWithPath: "/bin/sh")
+        script.arguments = ["-c", "for job in 1 2; do sh -c '/bin/sleep 30 & echo $!; wait'; done"]
+        script.standardOutput = output
+        try script.run()
+        let nextJob = {
+            let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+            return try running(#require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines))), name: "sleep")
+        }
+        let parent = try running(script.processIdentifier, name: "python3")
+        let firstJob = try nextJob()
+        let alerted = processIDs(rememberedFor: scripts([parent, firstJob], project: "/Users/x/code/app"))
+        kill(firstJob.pid, SIGTERM)
+        let secondJob = try nextJob()
+        let unrelated = try startSleep()
+        defer {
+            [script, unrelated.child].forEach { $0.terminate() }
+            kill(secondJob.pid, SIGTERM)
+        }
+        for project in ["/Users/x/code/app", nil] {
+            let target = try #require(AlertAction.quitTarget(in: scripts([parent, secondJob, unrelated.sample], project: project), processIDs: alerted))
+            #expect(target.pids == [parent.pid, secondJob.pid])
+        }
+    }
+
+    // macOS makes a debugged process the child of its debugger, which can be something it started itself.
+    @Test func quittingFindsItsJobsWhenAProcessIsItsOwnAncestor() {
+        let samples = [78, 79].map { sample(pid: $0, name: "python3", path: "/usr/bin/python3", arguments: ["python3", "job.py"], cwd: nil) }
+        let parents: [pid_t: pid_t] = [78: 80, 80: 81, 81: 78, 79: 90, 90: 1]
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[0].id], parents: { [parents[$0]].compactMap(\.self) })?.pids == [78])
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[1].id], parents: { [parents[$0]].compactMap(\.self) })?.pids == [79])
+    }
+
+    // launchd starts an app's XPC services, and only the responsible app leads from one back to the app.
+    @Test func quittingAlsoFindsTheServicesLaunchdHasStartedForAnAppSince() {
+        let samples = [78, 79, 80].map { sample(pid: $0, name: "Editor", path: "/usr/local/bin/Editor", arguments: ["Editor"], cwd: nil) }
+        let parents: [pid_t: [pid_t]] = [78: [1, 78], 79: [1, 78], 80: [1, 80]]
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[0].id], parents: { parents[$0] ?? [] })?.pids == [78, 79])
+    }
+
+    // A second copy opened after the alert is listed first, so the group's main process is no longer the alerted one.
+    @MainActor @Test func quittingAnAlertedAppLetsItSaveWhenASecondCopyIsOpen() throws {
+        let copies = try [Sleeper.unbundledApp(), Sleeper.unbundledApp()]
+        let samples = try copies.map { try $0.sample(path: "/Applications/Editor.app/Contents/MacOS/Editor") }
+        let app = { (main: Int, members: [ProcessSample]) in
+            AppGroup.fixture("bundle:editor", bundle: "/Applications/Editor.app", main: copies[main].pid, members.map { ($0, "Editor") })
+        }
+        let alerted = processIDs(rememberedFor: app(0, [samples[0]]))
+        let target = try #require(AlertAction.quitTarget(in: app(1, samples.reversed()), processIDs: alerted))
+        #expect(ProcessActions.perform(.quit, on: target).succeeded == 1)
+        #expect(copies[0].quitItself(within: 3))
+        #expect(copies[1].wasLeftAlone())
+    }
+
+    // A launcher that never collects its finished jobs leaves them in the process list. Here that is sleep, which takes over from the shell.
+    @MainActor @Test func aFinishedJobItsLauncherNeverCollectedHasNothingToQuit() throws {
+        let launcher = Process()
+        let output = Pipe()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = ["-c", "/bin/sleep 30 & echo $!; exec /bin/sleep 30"]
+        launcher.standardOutput = output
+        try launcher.run()
+        defer { launcher.terminate() }
+        let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let job = try running(#require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines))), name: "sleep")
+        kill(job.pid, SIGKILL)
+        usleep(200_000)
+        try #require(KernelProcessList.process(job.pid) != nil)
+        let target = try #require(AlertAction.quitTarget(in: scripts([job]), processIDs: [job.id]))
+        #expect(ProcessActions.perform(.quit, on: target).succeeded == 0)
+    }
+
+    @Test func alertsFromBeforeProcessesWereRememberedQuitNothing() {
+        let process = sample(pid: 78, name: "python3", path: "/usr/bin/python3", arguments: ["python3", "job.py"], cwd: nil)
+        #expect(AlertAction.quitTarget(in: scripts([process]), processIDs: []) == nil)
+    }
+}
+
+@Suite struct AlertRequestTests {
+    // macOS writes the request's identifier to the system log in clear, though it masks the title and body.
+    @MainActor @Test func theIdentifierDoesNotNameTheProjectButStaysTheSame() {
+        let identifier = { AlertMonitor.request(key: $0, group: nil, title: "app is working hard", body: "").identifier }
+        let first = identifier("cpu:project:/Users/x/code/app")
+        #expect(!["project", "Users", "code", "app"].contains { first.contains($0) })
+        #expect(identifier("cpu:project:/Users/x/code/app") == first)
+        #expect(identifier("memory:project:/Users/x/code/app") != first)
+        #expect(identifier("cpu:project:/Users/x/code/api") != first)
     }
 }
 

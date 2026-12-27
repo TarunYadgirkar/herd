@@ -28,6 +28,9 @@ final class RemoteMonitor {
     private(set) var macs: [String: RemoteMac] = [:]
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var keys: [String: String] = [:]
+    @ObservationIgnored private let keychain: Keychain
+
+    init(keychain: Keychain = Keychain()) { self.keychain = keychain }
 
     var hosts: [String] { RemoteNetwork.hosts(from: UserDefaults.standard.string(forKey: Self.hostsKey) ?? "") }
 
@@ -52,15 +55,16 @@ final class RemoteMonitor {
 
     func hasKey(for host: String) -> Bool { key(for: host) != nil }
 
-    func setKey(_ key: String, for host: String) {
-        guard RemoteKey.saveRemote(key, host: host) else { return }
+    func setKey(_ key: String, for host: String) -> Bool {
+        guard RemoteKey.saveRemote(key, host: host, in: keychain) else { return false }
         keys[host] = key
         refreshNow()
+        return true
     }
 
     private func key(for host: String) -> String? {
         if let key = keys[host] { return key }
-        let key = RemoteKey.remote(host: host)
+        let key = RemoteKey.remote(host: host, in: keychain)
         keys[host] = key
         return key
     }

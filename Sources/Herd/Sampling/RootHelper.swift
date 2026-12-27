@@ -68,18 +68,18 @@ final class RootHelper: @unchecked Sendable {
     }
 
     // Returns nil when the helper can't answer, so the caller knows to use top instead of treating every process as idle.
-    func usage(for pids: [pid_t]) -> [pid_t: RawUsage]? {
+    func usage(for pids: [pid_t]) -> (usages: [pid_t: RawUsage], readAt: UInt64)? {
         guard !pids.isEmpty, recentState() == .on, let proxy = proxy() else { return nil }
         let box = ReplyBox()
         proxy.usage(for: pids.map { NSNumber(value: $0) }) { data in box.fill(data) }
-        guard let data = box.wait(Self.replyTimeout), data.count <= HelperIdentity.maxReplyBytes, let usages = RawUsage.decode(data) else {
+        guard let reply = box.wait(Self.replyTimeout), reply.data.count <= HelperIdentity.maxReplyBytes, let usages = RawUsage.decode(reply.data) else {
             lock.withLock {
                 failedAt = Date()
                 tearDownLocked()
             }
             return nil
         }
-        return Dictionary(usages.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        return (Dictionary(usages.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first }), reply.arrivedAt)
     }
 
     // Asking Background Task Management for the status is an IPC round trip, so sampling rechecks it only now and then.
@@ -128,15 +128,15 @@ final class RootHelper: @unchecked Sendable {
 private final class ReplyBox: @unchecked Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
-    private var data: Data?
+    private var reply: (data: Data, arrivedAt: UInt64)?
 
-    func fill(_ value: Data) {
-        lock.withLock { data = value }
+    func fill(_ data: Data) {
+        lock.withLock { reply = (data, DispatchTime.now().uptimeNanoseconds) }
         semaphore.signal()
     }
 
-    func wait(_ timeout: DispatchTimeInterval) -> Data? {
+    func wait(_ timeout: DispatchTimeInterval) -> (data: Data, arrivedAt: UInt64)? {
         guard semaphore.wait(timeout: .now() + timeout) == .success else { return nil }
-        return lock.withLock { data }
+        return lock.withLock { reply }
     }
 }

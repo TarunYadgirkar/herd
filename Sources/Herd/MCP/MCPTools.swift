@@ -21,31 +21,37 @@ enum MCPActionTools {
 
     @MainActor
     static func act(_ action: ProcessAction, arguments: JSONValue, snapshot: MCPSnapshot, caller: pid_t? = nil) throws -> JSONValue {
-        let group = try MCPReadTools.resolveApp(arguments, in: snapshot.groups)
-        try checkTarget(group, action: action, snapshot: snapshot, caller: caller)
+        let group = try MCPReadTools.resolveApp(arguments, in: snapshot.groups, toAct: true)
+        try checkTarget(group, action: action, caller: caller)
         guard ProcessActions.canAct(on: group, action: action) else { throw MCPToolError(ActionController.refusal(action, group)) }
         return try finish(ProcessActions.perform(action, on: group), action, name: group.name)
     }
 
     // Quitting an app goes through AppKit rather than a signal, which skips the per-process checks, so they are made here.
-    static func checkTarget(_ group: AppGroup, action: ProcessAction, snapshot: MCPSnapshot, caller: pid_t?, selfPid: pid_t = getpid()) throws {
+    static func checkTarget(_ group: AppGroup, action: ProcessAction, caller: pid_t?, selfPid: pid_t = getpid()) throws {
         let pids = Set(group.pids)
         guard !pids.contains(selfPid) else { throw MCPToolError("Herd won't \(action.title.lowercased()) itself.") }
         if let main = group.processes.first(where: { $0.sample.pid == group.mainPid })?.sample, ProcessActions.isProtected(main, for: action) {
             throw MCPToolError("\(group.name) keeps macOS running, so Herd won't \(action.title.lowercased()) it.")
         }
         // A paused assistant could never ask for the resume.
-        if action == .suspend, let caller, !pids.isDisjoint(with: ancestors(of: caller, in: snapshot)) {
+        if action == .suspend, let caller, !pids.isDisjoint(with: ancestors(of: caller)) {
             throw MCPToolError("\(group.name) is running this assistant, so pausing it would leave nothing to resume it.")
         }
     }
 
-    static func ancestors(of pid: pid_t, in snapshot: MCPSnapshot) -> Set<pid_t> {
-        var parents: [pid_t: pid_t] = [:]
-        for member in snapshot.groups.lazy.flatMap(\.processes) { parents[member.sample.pid] = member.sample.ppid }
+    // Asked of macOS each time, because the caller has often started since the last sample. The responsible app still
+    // leads back to a terminal after the shell in between has exited.
+    static func liveParents(of pid: pid_t) -> [pid_t] {
+        [KernelProcessList.process(pid)?.ppid, ProcessIntrospection.responsiblePid(pid)].compactMap(\.self)
+    }
+
+    static func ancestors(of pid: pid_t, parents: (pid_t) -> [pid_t] = liveParents) -> Set<pid_t> {
         var chain: Set<pid_t> = []
-        var current = pid
-        while current > 1, chain.insert(current).inserted, let parent = parents[current] { current = parent }
+        var pending = [pid]
+        while let next = pending.popLast() {
+            if next > 1, chain.insert(next).inserted { pending += parents(next) }
+        }
         return chain
     }
 
@@ -69,11 +75,11 @@ enum MCPActionTools {
 
     static func stopLeftovers(snapshot: MCPSnapshot) throws -> JSONValue {
         let leftovers = ProjectInsights.report(groups: snapshot.groups, ledger: snapshot.ledger).leftovers
-        guard !leftovers.isEmpty else { return ["done": true, "stopped": [], "message": "Nothing is idle or orphaned right now."] }
+        guard !leftovers.isEmpty else { return ["done": true, "stopped": [], "message": "Nothing is safe to stop right now."] }
         let title = leftovers.count == 1 ? "1 leftover" : "\(leftovers.count) leftovers"
         var result = try finish(ProcessActions.perform(.quit, on: leftovers.flatMap(\.members).map(\.sample)), .quit, name: title)
         if case .object(var fields) = result {
-            fields["stopped"] = .array(leftovers.map { ["tool": .string($0.title), "pid": .number(Double($0.root.pid))] })
+            fields["stopped"] = .array(leftovers.map { ["tool": .string(MCPFormat.title($0)), "pid": .number(Double($0.root.pid))] })
             result = .object(fields)
         }
         return result

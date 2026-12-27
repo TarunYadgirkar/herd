@@ -9,7 +9,10 @@ struct BatteryReport: Sendable, Equatable {
     private static let method = "GET"
     private static let truthy: Set<String> = ["1", "true", "yes"]
     // Shortcuts sends the device's model name ("iPhone", "Apple Watch", "iPad"), so kinds match on a word inside it.
-    private static let kinds: [(String, DeviceBattery.Kind)] = [("watch", .watch), ("ipad", .tablet), ("tablet", .tablet), ("mac", .other)]
+    private static let kinds: [(word: String, kind: DeviceBattery.Kind, name: String)] = [
+        ("watch", .watch, "Apple Watch"), ("ipad", .tablet, "iPad"), ("tablet", .tablet, "Tablet"), ("mac", .other, "Mac"),
+    ]
+    private static let defaultName = "iPhone"
 
     let name: String
     let percent: Double
@@ -29,7 +32,7 @@ struct BatteryReport: Sendable, Equatable {
         components.path = path
         components.queryItems = [
             URLQueryItem(name: RemoteKey.queryName, value: key),
-            URLQueryItem(name: "name", value: "iPhone"),
+            URLQueryItem(name: "name", value: defaultName),
             URLQueryItem(name: "level", value: ""),
         ]
         return components.string
@@ -46,14 +49,17 @@ struct BatteryReport: Sendable, Equatable {
         let model = (query["kind"] ?? "").trimmingCharacters(in: .whitespaces)
         // A device can be named with punctuation alone ("..."), which says nothing in a list, so its model stands in.
         let hasWords = name.contains { $0.isLetter || $0.isNumber }
-        let shownName = hasWords || model.isEmpty ? name : model
+        let givenName = hasWords || model.isEmpty ? name : model
+        let known = kinds.first { model.lowercased().contains($0.word) }
+        // Every device starts from the same copied address, so a watch or tablet can still carry the phone's name.
+        let shownName = givenName == defaultName ? known?.name ?? givenName : givenName
         guard !shownName.isEmpty, shownName.count <= maxNameLength,
               let level = query["level"].flatMap(Double.init), (0...100).contains(level) else { return nil }
         return BatteryReport(
             name: shownName,
             percent: level,
             isCharging: truthy.contains((query["charging"] ?? "").lowercased()),
-            kind: kinds.first { (query["kind"] ?? "").lowercased().contains($0.0) }?.1 ?? .phone
+            kind: known?.kind ?? .phone
         )
     }
 }
@@ -75,7 +81,9 @@ final class ReportedBatteries: Sendable {
     func record(_ report: BatteryReport, at date: Date = Date()) -> Bool {
         state.withLock { entries in
             entries = entries.filter { date.timeIntervalSince($0.value.date) < Self.expiry }
-            let key = report.name.lowercased()
+            // A phone and a watch can share a name. The sidebar saves this key, so a phone keeps the plain one it always had.
+            let name = report.name.lowercased()
+            let key = report.kind == .phone ? name : "\(report.kind).\(name)"
             guard entries[key] != nil || entries.count < Self.maxDevices else { return false }
             entries[key] = Entry(report: report, date: date)
             return true

@@ -42,6 +42,7 @@ struct RemoteMacView: View {
             SectionMessage(title: host, symbol: "laptopcomputer", message: RemoteSummary.waiting(mac))
             if mac?.needsKey == true || mac?.failure != nil {
                 RemoteKeyField(host: host, prompt: RemoteKeyField.pastePrompt) {}
+                    .id(host)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: Self.keyFieldWidth)
                     .frame(maxWidth: .infinity)
@@ -76,18 +77,22 @@ struct RemoteKeyField: View {
     let onSave: () -> Void
 
     @State private var draft = ""
+    @State private var didFail = false
 
     var body: some View {
-        SecureField("Key for \(host)", text: $draft, prompt: Text(prompt))
-            .labelsHidden()
-            .onChange(of: draft) { save() }
+        VStack(alignment: .leading, spacing: Theme.itemSpacing) {
+            SecureField("Key for \(host)", text: $draft, prompt: Text(prompt))
+                .labelsHidden()
+                .onChange(of: draft) { save() }
+            if didFail { SettingsFooter("Herd couldn't save that key in the Keychain. Paste it again.") }
+        }
     }
 
     private func save() {
         guard let key = RemoteKey.cleaned(draft) else { return }
-        AppDelegate.remote.setKey(key, for: host)
+        didFail = !AppDelegate.remote.setKey(key, for: host)
         draft = ""
-        if AppDelegate.remote.hasKey(for: host) { onSave() }
+        if !didFail { onSave() }
     }
 }
 

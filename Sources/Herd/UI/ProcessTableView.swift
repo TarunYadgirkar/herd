@@ -34,6 +34,7 @@ struct ProcessTableView: View, Equatable {
     @State private var columnCustomization = TableColumnCustomization<TableRowItem>()
     @State private var expanded: Set<String> = []
     @State private var collapsedWhileSearching: Set<String> = []
+    @State private var rowBoxes = RowBoxes()
 
     var body: some View {
         table
@@ -57,35 +58,43 @@ struct ProcessTableView: View, Equatable {
             .onChange(of: isSearching) { collapsedWhileSearching = [] }
     }
 
+    // SwiftUI keeps the row closures for as long as the boxes, so they must not capture self, which holds all the rows.
     @ViewBuilder
     private var table: some View {
         if isTree {
-            Table(rows, children: \.children, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columnCustomization) {
-                columns
-            }
-        } else {
+            let expanded = $expanded
             Table(of: TableRowItem.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columnCustomization) {
                 columns
             } rows: {
-                ForEach(rows) { row in
+                ForEach(rowBoxes.updated(with: rows)) { TreeRow(item: $0.item, children: $0.children, expanded: expanded) }
+            }
+        } else {
+            let isSearching = isSearching
+            let toggled = isSearching ? $collapsedWhileSearching : $expanded
+            Table(of: TableRowItem.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columnCustomization) {
+                columns
+            } rows: {
+                ForEach(rowBoxes.updated(with: rows)) { row in
                     if let children = row.children {
-                        DisclosureTableRow(row, isExpanded: expansion(row.id)) {
-                            if isOpen(row.id) {
+                        let isOpen = Self.expansion(row.item.id, toggled: toggled, isSearching: isSearching)
+                        DisclosureTableRow(row.item, isExpanded: isOpen) {
+                            if isOpen.wrappedValue {
                                 ForEach(children) { child in
                                     if let grandchildren = child.children {
-                                        DisclosureTableRow(child, isExpanded: expansion(child.id)) {
-                                            if isOpen(child.id) {
-                                                ForEach(grandchildren) { TableRow($0) }
+                                        let isOpen = Self.expansion(child.item.id, toggled: toggled, isSearching: isSearching)
+                                        DisclosureTableRow(child.item, isExpanded: isOpen) {
+                                            if isOpen.wrappedValue {
+                                                ForEach(grandchildren) { TableRow($0.item) }
                                             }
                                         }
                                     } else {
-                                        TableRow(child)
+                                        TableRow(child.item)
                                     }
                                 }
                             }
                         }
                     } else {
-                        TableRow(row)
+                        TableRow(row.item)
                     }
                 }
             }
@@ -167,36 +176,23 @@ struct ProcessTableView: View, Equatable {
 
     private func quitSelection() {
         guard let id = selection, let row = resolve([id]).first else { return }
-        if row.quitsSingleProcess, let process = row.process {
-            actions.request(.quit, on: process.sample, groupName: row.group.name)
-        } else {
-            actions.request(.quit, on: row.group)
-        }
+        actions.request(.quit, on: row)
     }
 
-    private func isOpen(_ id: String) -> Bool {
-        isSearching ? !collapsedWhileSearching.contains(id) : expanded.contains(id)
-    }
-
+    // Groups start closed, or open during a search, and toggled holds the ones changed since.
     // Collapsed groups hand no children to the table, so SwiftUI only diffs the rows people can actually see.
-    private func expansion(_ id: String) -> Binding<Bool> {
+    fileprivate static func expansion(_ id: String, toggled: Binding<Set<String>>, isSearching: Bool) -> Binding<Bool> {
         Binding(
-            get: { isOpen(id) },
+            get: { toggled.wrappedValue.contains(id) != isSearching },
             set: { isOpen in
-                if isSearching {
-                    if isOpen { collapsedWhileSearching.remove(id) } else { collapsedWhileSearching.insert(id) }
-                } else if isOpen {
-                    expanded.insert(id)
-                } else {
-                    expanded.remove(id)
-                }
+                if isOpen != isSearching { toggled.wrappedValue.insert(id) } else { toggled.wrappedValue.remove(id) }
             }
         )
     }
 
     private func metricColumn(_ column: MetricColumn, value: KeyPath<TableRowItem, Double>) -> some TableColumnContent<TableRowItem, KeyPathComparator<TableRowItem>> {
         TableColumn(column.title, value: value) { row in
-            if isUnavailable(row, column) {
+            if row.lacks(column) {
                 Text("–")
                     .font(.metric)
                     .foregroundStyle(.tertiary)
@@ -213,10 +209,6 @@ struct ProcessTableView: View, Equatable {
         .defaultVisibility(column == .disk || column == .gpu || column == .energy ? .hidden : .automatic)
     }
 
-    private func isUnavailable(_ row: TableRowItem, _ column: MetricColumn) -> Bool {
-        row.isUnavailable || (row.lacksCounters && (column == .energy || column == .disk))
-    }
-
     private func resolve(_ ids: Set<TableRowItem.ID>) -> [TableRowItem] {
         var found: [TableRowItem] = []
         func visit(_ items: [TableRowItem]) {
@@ -227,6 +219,59 @@ struct ProcessTableView: View, Equatable {
         }
         visit(rows)
         return found
+    }
+}
+
+private struct TreeRow: TableRowContent {
+    let item: TableRowItem
+    let children: [RowBox]?
+    let expanded: Binding<Set<String>>
+
+    @SwiftUI.TableRowBuilder<TableRowItem> var tableRowBody: some TableRowContent<TableRowItem> {
+        if let children {
+            DisclosureTableRow(item, isExpanded: ProcessTableView.expansion(item.id, toggled: expanded, isSearching: false)) {
+                ForEach(children) { TreeRow(item: $0.item, children: $0.children, expanded: expanded) }
+            }
+        } else {
+            TableRow(item)
+        }
+    }
+}
+
+// For as long as a row stays in the table, SwiftUI keeps the list that row first appeared in. Given the rows themselves,
+// it held a full old copy of them for every app opened since, so it gets boxes and each update replaces what is in them.
+@MainActor
+private final class RowBox: Identifiable {
+    nonisolated let id: String
+    fileprivate(set) var item: TableRowItem
+    fileprivate(set) var children: [RowBox]?
+
+    init(id: String, _ item: TableRowItem) {
+        self.id = id
+        self.item = item
+    }
+}
+
+@MainActor
+private final class RowBoxes {
+    private var byID: [String: RowBox] = [:]
+
+    func updated(with rows: [TableRowItem]) -> [RowBox] {
+        var current: [String: RowBox] = [:]
+        func boxes(_ rows: [TableRowItem]) -> [RowBox] {
+            rows.map { item in
+                // SwiftUI gives a row its triangle only when the row first appears, so one that gains children has to be a new row.
+                // No path can hold a NUL, so the new id is never another project's.
+                let id = item.children == nil ? item.id : item.id + "\u{0}"
+                let box = byID[id] ?? RowBox(id: id, item)
+                box.item = item
+                box.children = item.children.map(boxes)
+                current[id] = box
+                return box
+            }
+        }
+        defer { byID = current }
+        return boxes(rows)
     }
 }
 
@@ -340,25 +385,29 @@ private struct RowMenu: View {
     var body: some View {
         if let row = rows.first {
             let group = row.group
-            Section(group.name) {
-                groupButton(.quit, title: "Quit \(group.name)", group)
-                    .keyboardShortcut(row.quitsSingleProcess ? nil : Self.quitShortcut)
-                groupButton(.forceQuit, title: "Force Quit \(group.name)", group)
-                if group.isSuspended {
-                    groupButton(.resume, title: "Resume", group)
-                } else {
-                    groupButton(.suspend, title: "Pause", group)
+            let part = row.part
+            if part == nil || row.role == .process {
+                Section(group.name) {
+                    groupButton(.quit, title: "Quit \(group.name)", group)
+                        .keyboardShortcut(part == nil ? Self.quitShortcut : nil)
+                    groupButton(.forceQuit, title: "Force Quit \(group.name)", group)
+                    if group.isSuspended {
+                        groupButton(.resume, title: "Resume", group)
+                    } else {
+                        groupButton(.suspend, title: "Pause", group)
+                    }
                 }
             }
-            if row.quitsSingleProcess, let process = row.process {
-                Section("This process (\(process.sample.pid))") {
-                    processButton(.quit, title: "Quit Process", process.sample, group: group)
+            if let part {
+                let noun = part.count == 1 ? "Process" : "Processes"
+                Section(part.count == 1 ? "This process (\(part[0].sample.pid))" : "These \(part.count) processes") {
+                    partButton(.quit, title: "Quit \(noun)", part, of: row)
                         .keyboardShortcut(Self.quitShortcut)
-                    processButton(.forceQuit, title: "Force Quit Process", process.sample, group: group)
-                    if process.sample.isSuspended {
-                        processButton(.resume, title: "Resume Process", process.sample, group: group)
+                    partButton(.forceQuit, title: "Force Quit \(noun)", part, of: row)
+                    if row.isSuspended {
+                        partButton(.resume, title: "Resume \(noun)", part, of: row)
                     } else {
-                        processButton(.suspend, title: "Pause Process", process.sample, group: group)
+                        partButton(.suspend, title: "Pause \(noun)", part, of: row)
                     }
                 }
             }
@@ -366,16 +415,22 @@ private struct RowMenu: View {
             if let target = infoTarget(row) {
                 Button("Get Info", systemImage: "info.circle") { openWindow(id: "process-info", value: target.id) }
             }
-            Button("Show in Finder", systemImage: "folder") { ProcessActions.revealInFinder(group) }
+            Button("Show in Finder", systemImage: "folder") { reveal(row) }
             Button("Copy Details", systemImage: "doc.on.doc") { copy(row) }
             Button("Search the Web for \(row.title)", systemImage: "magnifyingglass") { searchOnline(row.title) }
         }
     }
 
     private func infoTarget(_ row: TableRowItem) -> ProcessSample? {
-        if let process = row.process { return process.sample }
-        let members = row.group.processes
-        return (members.first { $0.sample.pid == row.group.mainPid } ?? members.first)?.sample
+        (row.members.first { $0.sample.pid == row.group.mainPid } ?? row.members.first)?.sample
+    }
+
+    private func reveal(_ row: TableRowItem) {
+        guard row.group.bundlePath == nil, let path = infoTarget(row)?.path, !path.isEmpty else {
+            ProcessActions.revealInFinder(row.group)
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     private func groupButton(_ action: ProcessAction, title: String, _ group: AppGroup) -> some View {
@@ -383,9 +438,9 @@ private struct RowMenu: View {
             .disabled(!ProcessActions.canAct(on: group, action: action))
     }
 
-    private func processButton(_ action: ProcessAction, title: String, _ sample: ProcessSample, group: AppGroup) -> some View {
-        Button(title) { actions.request(action, on: sample, groupName: group.name) }
-            .disabled(ProcessActions.isProtected(sample, for: action))
+    private func partButton(_ action: ProcessAction, title: String, _ part: [GroupedProcess], of row: TableRowItem) -> some View {
+        Button(title) { actions.request(action, on: row) }
+            .disabled(part.allSatisfy { ProcessActions.isProtected($0.sample, for: action) })
     }
 
     private func searchOnline(_ term: String) {
@@ -395,7 +450,7 @@ private struct RowMenu: View {
     }
 
     private func copy(_ row: TableRowItem) {
-        let lines = (row.process.map { [$0] } ?? row.group.processes).map { member in
+        let lines = row.members.map { member in
             "\(member.sample.pid)\t\(member.sample.path)\t\(member.sample.arguments.dropFirst().joined(separator: " "))"
         }
         NSPasteboard.general.clearContents()

@@ -9,14 +9,14 @@ struct MiniMonitorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.itemSpacing) {
             HStack(alignment: .top, spacing: Theme.groupSpacing) {
-                stat("CPU", value: Format.percent(store.system.cpuTotal * 100)) {
-                    Sparkline(values: store.systemHistory.cpu.values, ceiling: 1).frame(height: 18)
+                stat("CPU", value: Format.percent(store.liveSystem.cpuTotal * 100)) {
+                    Sparkline(values: store.liveSystemHistory.cpu.values, ceiling: 1).frame(height: 18)
                 }
-                stat("Memory", value: Format.bytes(store.system.memoryUsed)) {
-                    PressureGauge(used: store.system.memoryUsed, total: store.system.memoryTotal, pressure: store.system.pressure)
+                stat("Memory", value: Format.bytes(store.liveSystem.memoryUsed)) {
+                    PressureGauge(used: store.liveSystem.memoryUsed, total: store.liveSystem.memoryTotal, pressure: store.liveSystem.pressure)
                 }
-                if let power = store.system.power {
-                    stat("Power", value: Format.watts(store.system.sensors?.systemWatts ?? power.packageWatts)) {
+                if let power = store.liveSystem.power {
+                    stat("Power", value: Format.watts(store.liveSystem.sensors?.systemWatts ?? power.packageWatts)) {
                         Text("CPU \(Format.watts(power.cpuWatts))").font(.metricSmall).foregroundStyle(.secondary)
                     }
                 }
@@ -39,7 +39,7 @@ struct MiniMonitorView: View {
     }
 
     private var topGroups: [AppGroup] {
-        Array(store.groups.sorted { $0.metrics.cpu > $1.metrics.cpu }.prefix(Self.topCount))
+        Array(store.liveGroups.sorted { $0.metrics.cpu > $1.metrics.cpu }.prefix(Self.topCount))
     }
 
     private func stat<Detail: View>(_ title: String, value: String, @ViewBuilder detail: () -> Detail) -> some View {

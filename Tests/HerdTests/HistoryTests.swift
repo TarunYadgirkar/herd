@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Herd
 
@@ -115,7 +116,7 @@ private func temporaryDirectory() -> URL {
         let points = (1...5).map { index in
             """
             {"date":\(now - Double(index) * 120),"cpuUser":0.25,"cpuSystem":0.1,"memoryUsed":1,"appMemory":1,"wiredMemory":1,
-            "compressedMemory":0,"cachedFiles":0,"swapUsed":0,"pressure":1,"gpu":0,"netIn":0,"netOut":0,"diskRead":0,"diskWrite":0}
+            "compressedMemory":0,"cachedFiles":0,"swapUsed":0,"pressure":1,"gpu":0,"netIn":500,"netOut":0,"diskRead":0,"diskWrite":0}
             """
         }
         let file = """
@@ -124,7 +125,66 @@ private func temporaryDirectory() -> URL {
         try Data(file.utf8).write(to: directory.appending(path: "history.json"))
         let restored = HistoryArchive(directory: directory).points(in: .day)
         #expect(restored.count == 5)
-        #expect(restored.allSatisfy { $0.contributors == nil && $0.cpuUser == 0.25 })
+        #expect(restored.allSatisfy { $0.contributors == nil && $0.cpuUser == 0.25 && $0.atPeak.netIn == 500 })
+    }
+
+    // Herd once read a byte count below zero as 2^64, and those totals are still in the saved file.
+    @MainActor @Test func totalsNoDiskCouldReachAreDroppedFromAnOldArchive() throws {
+        let directory = temporaryDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let now = Date().timeIntervalSinceReferenceDate
+        let bytes = [(3.672676407695147e19, 5e9), (1e12, 1.7448799126061609e19), (-1, 1e300)]
+        let apps = bytes.enumerated().map { index, bytes in
+            """
+            {"id":"\(index)","name":"App \(index)","cpuSeconds":60,"energyWattHours":\(3 - index),"energyImpactSum":1,
+            "networkBytes":\(bytes.1),"diskBytes":\(bytes.0),"peakMemory":1048576,"lastSeen":\(now)}
+            """
+        }
+        let file = #"{"version":1,"minute":[],"hour":[],"ledgerDay":\#(now),"ledger":[\#(apps.joined(separator: ","))]}"#
+        try Data(file.utf8).write(to: directory.appending(path: "history.json"))
+        let usage = HistoryArchive(directory: directory).appUsageToday
+        #expect(usage.map(\.diskBytes) == [0, 1e12, 0])
+        #expect(usage.map(\.networkBytes) == [5e9, 0, 0])
+        #expect(usage.map(\.cpuSeconds) == [60, 60, 60])
+    }
+
+    // Herd once charged apps for more CPU than the whole Mac has, and those readings are still in the saved points.
+    @MainActor @Test func readingsAboveEveryCoreAreDroppedFromAnOldArchive() throws {
+        let directory = temporaryDirectory()
+        let saved = HistoryArchive(directory: directory)
+        let most = Double(ProcessInfo.processInfo.processorCount) * 100
+        let groups = [group("Claude", cpu: 179_360, memory: 3), group("Xcode", cpu: most, memory: 2), group("Slack", cpu: 5, memory: 1)]
+        saved.record(SystemSnapshot(), groups: groups, elapsed: 2, rateWindow: 2, at: Date())
+        saved.save(waitUntilWritten: true)
+        let restored = HistoryArchive(directory: directory)
+        for range in [HistoryRange.hour, .day] {
+            #expect(restored.points(in: range).map { $0.contributors?.map(\.name) } == [["Xcode", "Slack"]])
+        }
+    }
+
+    // The clock can be set back while Herd runs, by a little or a lot.
+    @MainActor @Test(arguments: [200.0, 7_200]) func historyIsSavedSoonAfterTheClockMovesBack(by seconds: TimeInterval) async throws {
+        let directory = temporaryDirectory()
+        let store = MonitorStore(archive: HistoryArchive(directory: directory))
+        for tick in 0..<2 { store.show([], at: Date().addingTimeInterval(Double(tick) * 5 - seconds)) }
+        let file = directory.appending(path: "history.json").path
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: file) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(FileManager.default.fileExists(atPath: file))
+    }
+
+    @Test(arguments: [3.672676407695147e19, 1e300, .infinity, -.infinity, .nan, -1]) func anImpossibleTotalNeverCrashes(_ value: Double) {
+        let app = AppUsage(
+            id: "a", name: "a", cpuSeconds: value, energyWattHours: 1, energyImpactSum: 0, networkBytes: value, diskBytes: value,
+            peakMemory: value, lastSeen: Date()
+        )
+        guard case .array(let apps)? = MCPReportTools.energyToday(usage: [app], otherHardwareWattHours: 0, limit: 1)["apps"] else {
+            Issue.record("no apps")
+            return
+        }
+        #expect(apps.first?["watt_hours"] == 1)
+        #expect(!PerformanceFormat.bytes(value).isEmpty)
+        #expect(!PerformanceFormat.cpuTime(value).isEmpty)
+        #expect(MetricColumn.allCases.allSatisfy { !$0.format(value).isEmpty })
     }
 
     @MainActor @Test func savedHistoryIsReadableOnlyByItsOwner() throws {
@@ -155,12 +215,73 @@ private func temporaryDirectory() -> URL {
                 group(base.name, cpu: Double((tick * (index + 3)) % 397) / 3.7, memory: UInt64(((tick + index * 977) % 8_191) * 1_048_576),
                       energy: Double((tick * (index + 1)) % 113) / 17.3, path: base.bundlePath)
             }
-            archive.record(SystemSnapshot(), groups: varied, elapsed: step, rateWindow: step, at: start.addingTimeInterval(Double(tick) * step))
+            var system = SystemSnapshot()
+            (system.cpuUser, system.cpuSystem, system.gpuUtilization) = (Double(tick % 397) / 797, Double(tick % 113) / 797, Double(tick % 211) / 797)
+            (system.netInBps, system.netOutBps) = (Double(tick % 8_191) * 9_973 / 7, Double(tick % 4_093) * 9_973 / 7)
+            (system.diskReadBps, system.diskWriteBps) = (Double(tick % 2_039) * 99_991 / 7, Double(tick % 1_021) * 99_991 / 7)
+            archive.record(system, groups: varied, elapsed: step, rateWindow: step, at: start.addingTimeInterval(Double(tick) * step))
         }
         archive.save(waitUntilWritten: true)
         let size = try #require(try FileManager.default.attributesOfItem(atPath: directory.appending(path: "history.json").path)[.size] as? Int)
         print("24h history with contributors: \(size) bytes")
         #expect(size < 4_000_000)
+    }
+}
+
+@Suite struct HistoryPeakTests {
+    private static let burst = 100_000_000.0
+
+    // Five hours of quiet five-second samples with a one-sample burst half a minute before the end.
+    @MainActor private func archiveWithBurst(in directory: URL) -> HistoryArchive {
+        let archive = HistoryArchive(directory: directory)
+        let end = Date()
+        for seconds in stride(from: 5 * 3_600.0, through: 0, by: -5) {
+            var system = SystemSnapshot()
+            let isBurst = seconds == 30
+            system.netInBps = isBurst ? Self.burst : 1_000
+            system.gpuUtilization = isBurst ? 1 : 0
+            (system.cpuUser, system.cpuSystem) = isBurst ? (0.25, 0.5) : (0.125, 0)
+            archive.record(system, groups: [], elapsed: 5, rateWindow: 5, at: end.addingTimeInterval(-seconds))
+        }
+        return archive
+    }
+
+    @MainActor private func context(_ archive: HistoryArchive, _ range: HistoryRange) -> PerformanceContext {
+        PerformanceContext(system: SystemSnapshot(), window: archive.window(in: range), range: .constant(range), selection: .constant(nil))
+    }
+
+    @MainActor @Test(arguments: HistoryRange.allCases) func aShortBurstKeepsItsFullSpeedOnEveryRange(range: HistoryRange) {
+        let context = context(archiveWithBurst(in: temporaryDirectory()), range)
+        #expect(context.peak(\.netIn) == Self.burst)
+        #expect(context.peak(\.gpu) == 1)
+    }
+
+    @MainActor @Test(arguments: HistoryRange.allCases) func theCPUChartSpeaksItsHighestSample(range: HistoryRange) {
+        let archive = archiveWithBurst(in: temporaryDirectory())
+        let view = VStack { CPUPerformanceView(context: context(archive, range), cores: []) }.frame(width: 900)
+        let chart = OffscreenWindow(view).spokenText.first { $0.contains("over the last") } ?? ""
+        #expect(chart.contains("peak 25%. Kernel"))
+        #expect(chart.contains("peak 50% over the last"))
+    }
+
+    // Programs and Kernel are saved from the busiest sample, where one of them can be lower than its own average.
+    @Test func aPeakIsNeverBelowTheAverages() {
+        #expect(ChartSeries(name: "Programs", color: .red, values: [0.4, nil, 0.1], recordedPeak: 0.2).peak == 0.4)
+    }
+
+    @MainActor @Test func theHistoryToolReportsTheHighestSample() throws {
+        let archive = archiveWithBurst(in: temporaryDirectory())
+        for range in HistoryRange.allCases {
+            let metrics = try #require(MCPReportTools.history(points: archive.points(in: range), range: range)["metrics"])
+            #expect(metrics["network_in_kb_per_s"]?["max"] == MCPFormat.round(Self.burst / 1024))
+            #expect(metrics["cpu_percent_of_whole_mac"]?["max"] == 75)
+        }
+    }
+
+    @MainActor @Test func peaksSurviveARestart() {
+        let directory = temporaryDirectory()
+        archiveWithBurst(in: directory).save(waitUntilWritten: true)
+        #expect(context(HistoryArchive(directory: directory), .day).peak(\.netIn) == Self.burst)
     }
 }
 

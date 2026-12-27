@@ -21,12 +21,12 @@ struct ProcessInfoView: View {
 extension MonitorStore {
     // liveProcess reads the unpublished frame, so touching groups is what makes a view redraw on every update.
     func observedProcess(id: String) -> ProcessSample? {
-        _ = groups
+        _ = liveGroups
         return liveProcess(id: id)
     }
 
     func groupName(containing id: String) -> String? {
-        groups.first { $0.processes.contains { $0.id == id } }?.name
+        liveGroups.first { $0.processes.contains { $0.id == id } }?.name
     }
 }
 
@@ -310,7 +310,7 @@ private struct LiveStats: View {
                 }
                 HStack(spacing: Theme.itemSpacing) {
                     StatTile(title: "CPU", value: live.isUnavailable ? nil : prefix(live) + Format.percent(live.cpuPercent))
-                    StatTile(title: "Power", value: live.isApproximate ? nil : Format.watts(live.energyWatts))
+                    StatTile(title: "Power", value: live.lacks(.energy) ? nil : Format.watts(live.energyWatts))
                     StatTile(title: "Threads", value: live.threads > 0 ? String(live.threads) : nil)
                 }
                 if !live.isUnavailable {

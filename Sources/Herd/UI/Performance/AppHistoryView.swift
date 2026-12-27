@@ -5,17 +5,25 @@ struct AppHistoryView: View {
     @State private var sortOrder = [KeyPathComparator(\AppUsage.energyWattHours, order: .reverse)]
 
     var body: some View {
-        let usage = store.archive.appUsageToday
+        let usage = store.windowArchive.appUsageToday
         let total = usage.reduce(0) { $0 + $1.energyWattHours }
         Group {
             if usage.isEmpty {
                 SectionMessage(title: "No history yet", symbol: "clock.arrow.circlepath")
                     .frame(maxHeight: .infinity)
             } else {
-                AppUsageTable(rows: usage.sorted(using: sortOrder), sortOrder: $sortOrder)
+                VStack(alignment: .leading, spacing: 0) {
+                    AppUsageTable(rows: usage.sorted(using: sortOrder), sortOrder: $sortOrder)
+                    if store.powerMode != .precise {
+                        Text(PerformanceCopy.lightModeTraffic)
+                            .font(.captionText)
+                            .foregroundStyle(.secondary)
+                            .padding(Theme.innerPadding)
+                    }
+                }
             }
         }
-        .navigationSubtitle("\(PerformanceFormat.wattHours(total)) used today")
+        .navigationSubtitle("\(store.isPaused ? "Paused · " : "")\(PerformanceFormat.wattHours(total)) used today")
     }
 }
 

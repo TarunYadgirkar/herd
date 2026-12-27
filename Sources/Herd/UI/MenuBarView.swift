@@ -127,7 +127,7 @@ struct MenuBarView: View {
     @Environment(ActionController.self) private var actions
     @Environment(\.openWindow) private var openWindow
     @AppStorage("menuBarMetric") private var metric: MetricColumn = .cpu
-    @State private var frozenOrder: [String]?
+    @State private var heldRows: [AppGroup]?
     @State private var panelOpens = 0
 
     private static let width: CGFloat = 340
@@ -152,7 +152,7 @@ struct MenuBarView: View {
         .animation(.easeOut(duration: 0.2), value: actions.toast)
         .background(WindowVisibilityReader { visible in
             store.setSurface("menu", visible: visible)
-            if visible { panelOpens += 1 } else { frozenOrder = nil }
+            if visible { panelOpens += 1 } else { heldRows = nil }
         })
         .background(MenuBarPanel.Reader())
     }
@@ -162,6 +162,7 @@ struct MenuBarView: View {
         VStack(spacing: 2) {
             if store.hasFirstFrame {
                 ForEach(topGroups) { group in
+                    let isClosed = !store.liveGroups.contains { $0.id == group.id }
                     GroupRow(
                         group: group,
                         metric: metric,
@@ -169,6 +170,10 @@ struct MenuBarView: View {
                         quit: { quit(group) },
                         forceQuit: { forceQuit(group) }
                     )
+                    // Swapping in another view here would lose track of the pointer, and the list would stay held after it left.
+                    .opacity(isClosed ? 0 : 1)
+                    .allowsHitTesting(!isClosed)
+                    .accessibilityHidden(isClosed)
                 }
             } else {
                 ForEach(0..<Self.rowLimit, id: \.self) { _ in PlaceholderRow() }
@@ -177,18 +182,19 @@ struct MenuBarView: View {
         .id(panelOpens)
         .padding(.horizontal, -6)
         .onHover { hovering in
-            frozenOrder = hovering ? rankedGroups.map(\.id) : nil
+            heldRows = hovering ? rankedGroups : nil
         }
     }
 
     private var rankedGroups: [AppGroup] {
-        Array(store.groups.sorted { metric.value($0.metrics) > metric.value($1.metrics) }.prefix(Self.rowLimit))
+        Array(store.liveGroups.sorted { ($0.reading(metric) ?? 0) > ($1.reading(metric) ?? 0) }.prefix(Self.rowLimit))
     }
 
     // Rows hold their places while the pointer is over the list, so the quit button can't land on a different app mid-click.
+    // An app that has closed leaves its row empty until the pointer moves away.
     private var topGroups: [AppGroup] {
-        guard let frozenOrder else { return rankedGroups }
-        return frozenOrder.compactMap { id in store.groups.first { $0.id == id } }
+        guard let heldRows else { return rankedGroups }
+        return heldRows.map { held in store.liveGroups.first { $0.id == held.id } ?? held }
     }
 
     private func openMain() {
@@ -263,9 +269,9 @@ private struct SystemStats: View {
     var body: some View {
         HStack(alignment: .top, spacing: Theme.groupSpacing) {
             StatColumn(title: "CPU") {
-                Text(Format.percent(store.system.cpuTotal * 100)).font(.displaySmall)
+                Text(Format.percent(store.liveSystem.cpuTotal * 100)).font(.displaySmall)
                 Sparkline(
-                    values: Array(store.systemHistory.cpu.values.suffix(Self.sparklineSamples)),
+                    values: Array(store.liveSystemHistory.cpu.values.suffix(Self.sparklineSamples)),
                     ceiling: 1,
                     capacity: Self.sparklineSamples
                 )
@@ -281,16 +287,16 @@ private struct SystemStats: View {
 
     @ViewBuilder
     private var memoryContent: some View {
-        Text(MenuBarFormat.gigabytes(store.system.memoryUsed))
+        Text(MenuBarFormat.gigabytes(store.liveSystem.memoryUsed))
             .font(.displaySmall)
             .lineLimit(1)
-        PressureGauge(used: store.system.memoryUsed, total: store.system.memoryTotal, pressure: store.system.pressure)
+        PressureGauge(used: store.liveSystem.memoryUsed, total: store.liveSystem.memoryTotal, pressure: store.liveSystem.pressure)
     }
 
     @ViewBuilder
     private var networkContent: some View {
-        RateLine(symbol: "arrow.down", color: Theme.netIn, label: "Download", rate: store.system.netInBps)
-        RateLine(symbol: "arrow.up", color: Theme.netOut, label: "Upload", rate: store.system.netOutBps)
+        RateLine(symbol: "arrow.down", color: Theme.netIn, label: "Download", rate: store.liveSystem.netInBps)
+        RateLine(symbol: "arrow.up", color: Theme.netOut, label: "Upload", rate: store.liveSystem.netOutBps)
     }
 }
 
@@ -373,8 +379,7 @@ private struct GroupRow: View {
                         .foregroundStyle(.secondary)
                         .accessibilityLabel(processCount == 1 ? "1 process" : "\(processCount) processes")
                     Spacer(minLength: 4)
-                    HeatValue(column: metric, value: metric.value(group.metrics), isApproximate: group.hasApproximateData)
-                        .frame(width: 92)
+                    value.frame(width: 92)
                 }
                 .contentShape(Rectangle())
             }
@@ -390,6 +395,20 @@ private struct GroupRow: View {
         }
         .onHover { isHovered = $0 }
         .contextMenu { menuItems }
+    }
+
+    @ViewBuilder
+    private var value: some View {
+        if let reading = group.reading(metric) {
+            HeatValue(column: metric, value: reading, isApproximate: group.hasApproximateData)
+        } else {
+            Text("–")
+                .font(.metric)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 6)
+                .accessibilityLabel("Not available")
+        }
     }
 
     @ViewBuilder

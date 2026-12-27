@@ -70,12 +70,14 @@ struct PointAccumulator {
     private var optionalSums = [Double](repeating: 0, count: optionalFields.count)
     private var optionalCounts = [Int](repeating: 0, count: optionalFields.count)
     private var contributors = ContributorAccumulator()
+    private var peaks = Peaks()
 
     var date: Date? { count > 0 ? Date(timeIntervalSinceReferenceDate: dateSum / Double(count)) : nil }
 
     mutating func add(_ point: SystemPoint) {
         count += 1
         contributors.add(point.contributors)
+        peaks.raise(to: point.atPeak)
         dateSum += point.date.timeIntervalSinceReferenceDate
         pressure = max(pressure, point.pressure)
         for (index, field) in Self.meanFields.enumerated() { sums[index] += point[keyPath: field] }
@@ -92,6 +94,7 @@ struct PointAccumulator {
         var point = SystemPoint.empty(at: date)
         point.pressure = pressure
         point.contributors = contributors.merged()
+        point.peaks = peaks
         for (index, field) in Self.meanFields.enumerated() { point[keyPath: field] = sums[index] / total }
         for (index, field) in Self.optionalFields.enumerated() where optionalCounts[index] > 0 {
             point[keyPath: field] = optionalSums[index] / Double(optionalCounts[index])

@@ -44,7 +44,7 @@ enum MetricColumn: String, CaseIterable, Identifiable, Sendable {
     func format(_ value: Double) -> String {
         switch self {
         case .cpu, .gpu: Format.percent(value)
-        case .memory: Format.bytes(UInt64(max(value, 0)))
+        case .memory: Format.bytes(value)
         case .impact: String(format: "%.1f", value)
         case .energy: Format.watts(value)
         case .network, .disk: Format.rate(value)
@@ -84,10 +84,12 @@ enum MetricColumn: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum Format {
-    static func bytes(_ value: UInt64) -> String {
+    static func bytes(_ value: UInt64) -> String { bytes(Double(value)) }
+
+    static func bytes(_ value: Double) -> String {
         guard value > 0 else { return "0 KB" }
-        let mb = Double(value) / 1_048_576
-        if mb < 1 { return String(format: "%.0f KB", Double(value) / 1024) }
+        let mb = value / 1_048_576
+        if mb < 1 { return String(format: "%.0f KB", value / 1024) }
         if mb < 1024 { return String(format: mb < 10 ? "%.1f MB" : "%.0f MB", mb) }
         return String(format: mb < 10_240 ? "%.2f GB" : "%.1f GB", mb / 1024)
     }

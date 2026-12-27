@@ -4,6 +4,13 @@ import Foundation
 final class NetworkSampler: @unchecked Sendable {
     typealias Rate = (inBps: Double, outBps: Double)
 
+    enum Traffic {
+        case external, local
+
+        // "undefined" holds sockets nettop can't place, such as Bonjour and some local UDP: about 0.1% of all bytes here.
+        var interfaces: [String] { self == .external ? ["external"] : ["loopback", "undefined"] }
+    }
+
     private static let scriptURL = URL(fileURLWithPath: "/usr/bin/script")
     private static let nettopPath = "/usr/bin/nettop"
     private static let restartInterval: TimeInterval = 10
@@ -11,6 +18,7 @@ final class NetworkSampler: @unchecked Sendable {
     private static let staleIntervals = 3.0
     private static let newline = UInt8(ascii: "\n")
 
+    private let traffic: Traffic
     private var interval: TimeInterval
     private let lock = NSLock()
 
@@ -27,7 +35,8 @@ final class NetworkSampler: @unchecked Sendable {
     private var previousTotals: [pid_t: (bytes: Rate, at: Date)] = [:]
     private var isBaselineBlock = true
 
-    init(interval: TimeInterval = 2) {
+    init(_ traffic: Traffic = .external, interval: TimeInterval = 2) {
+        self.traffic = traffic
         self.interval = max(1, interval.rounded())
     }
 
@@ -93,10 +102,16 @@ final class NetworkSampler: @unchecked Sendable {
         stdinPipe = input
     }
 
+    // If script is stopped before its command owns the pty, no SIGHUP ever comes and the command is left behind on a dead pty,
+    // where nettop spins. echo fails on one, so the command never starts.
+    static let onLiveTerminal = ["/bin/sh", "-c", "echo && exec \"$0\" \"$@\""]
+
     // nettop block-buffers into pipes and spins at >100% CPU on stdin EOF, so script(1) gives it a pty.
     // script also makes that pty nettop's controlling terminal: if Herd dies, script takes SIGPIPE and nettop SIGHUP.
-    private func arguments() -> [String] {
-        ["-q", "/dev/null", Self.nettopPath, "-P", "-x", "-n", "-s", String(Int(interval)), "-L", "0", "-J", "bytes_in,bytes_out"]
+    func arguments() -> [String] {
+        ["-q", "/dev/null"] + Self.onLiveTerminal
+            + [Self.nettopPath, "-P", "-x", "-n", "-s", String(Int(interval)), "-L", "0", "-J", "bytes_in,bytes_out"]
+            + traffic.interfaces.flatMap { ["-t", $0] }
     }
 
     private func receive(_ data: Data, from handle: FileHandle) {
@@ -149,7 +164,7 @@ final class NetworkSampler: @unchecked Sendable {
         isBaselineBlock = true
     }
 
-    private func consumeLocked(_ bytes: Data) {
+    func consumeLocked(_ bytes: Data) {
         lineBuffer.append(contentsOf: bytes)
         var lineStart = lineBuffer.startIndex
         while let newlineIndex = lineBuffer[lineStart...].firstIndex(of: Self.newline) {
@@ -181,7 +196,8 @@ final class NetworkSampler: @unchecked Sendable {
     private func publishLocked(_ pid: pid_t, totals: Rate, at now: Date) {
         let previous = previousTotals[pid]
         let before: Rate = previous?.bytes ?? (0, 0)
-        let seconds = max(previous.map { now.timeIntervalSince($0.at) } ?? interval, 1)
+        // nettop never reports faster than its interval, so readings closer together than that were only held up on the way here.
+        let seconds = max(previous.map { now.timeIntervalSince($0.at) } ?? interval, interval)
         published[pid] = (max(totals.inBps - before.inBps, 0) / seconds, max(totals.outBps - before.outBps, 0) / seconds)
         previousTotals[pid] = (totals, now)
         publishedAt = now

@@ -10,6 +10,8 @@ struct PendingAction: Identifiable {
 
     let action: ProcessAction
     let target: Target
+    // Set for a stack, whose processes are counted again once the action has reached them.
+    var stackName: String?
 
     init(action: ProcessAction, group: AppGroup) {
         self.action = action
@@ -21,9 +23,10 @@ struct PendingAction: Identifiable {
         target = .process(process, groupName: groupName)
     }
 
-    init(action: ProcessAction, processes: [LabeledProcess], title: String) {
+    init(action: ProcessAction, processes: [LabeledProcess], title: String, stackName: String? = nil) {
         self.action = action
         target = .processes(processes, title: title)
+        self.stackName = stackName
     }
 
     var id: String {
@@ -76,9 +79,12 @@ struct PendingAction: Identifiable {
         }
     }
 
+    private static let listedProcesses = 8
+
     private static func listing(_ items: [LabeledProcess], action: ProcessAction) -> String {
-        let lines = items.map { "\($0.label) (\($0.sample.pid))" }.joined(separator: "\n")
-        return "Herd will send \(action.title) to:\n\(lines)"
+        var lines = items.prefix(listedProcesses).map { "\($0.label) (\($0.sample.pid))" }
+        if items.count > listedProcesses { lines.append("and \(items.count - listedProcesses) more") }
+        return "Herd will send \(action.title) to:\n\(lines.joined(separator: "\n"))"
     }
 }
 
@@ -112,13 +118,47 @@ final class ActionController {
         ask(PendingAction(action: action, process: sample, groupName: groupName))
     }
 
-    func request(_ action: ProcessAction, on items: [LabeledProcess], title: String) {
+    func request(_ action: ProcessAction, on items: [LabeledProcess], title: String, stackName: String? = nil, confirmsQuit: Bool = false) {
         let allowed = items.filter { !ProcessActions.isProtected($0.sample, for: action) }
         guard !allowed.isEmpty else {
             show("\(title) keeps macOS running, so Herd won't \(action.title.lowercased()) it.")
             return
         }
-        ask(PendingAction(action: action, processes: allowed, title: title))
+        ask(PendingAction(action: action, processes: allowed, title: title, stackName: stackName), confirmsQuit: confirmsQuit)
+    }
+
+    // A stack, or what a search left of a project, stands for only the processes it shows.
+    func request(_ action: ProcessAction, on row: TableRowItem) {
+        guard let part = row.part else {
+            request(action, on: row.group)
+            return
+        }
+        // An app's Quit command goes to its main process alone and lets it save first, which a signal doesn't.
+        if action == .quit, let app = AlertAction.quitTarget(in: row.group, processIDs: part.map(\.id)), app.isSafeQuitTarget,
+           part.contains(where: { $0.sample.pid == app.mainPid }), ProcessActions.hasRunningApp(app) {
+            request(action, on: app)
+            return
+        }
+        if part.count == 1 {
+            request(action, on: part[0].sample, groupName: row.group.name)
+        } else {
+            let items = part.map { LabeledProcess(sample: $0.sample, label: $0.title) }
+            // In a group that mixes unrelated work, several processes can belong to different open sessions.
+            let title = "\(part.count) \(row.title) processes"
+            request(action, on: items, title: title, stackName: row.title, confirmsQuit: !row.group.isSafeQuitTarget)
+        }
+    }
+
+    // A paused page goes on offering a tool that has become busy since.
+    func stopLeftovers(_ shown: [ProcessCopy]) {
+        let ids = Set(shown.map(\.id))
+        let current = store.mcpSnapshot.map { ProjectInsights.report(groups: $0.groups, ledger: $0.ledger).leftovers } ?? []
+        let leftovers = current.filter { ids.contains($0.id) }
+        guard !leftovers.isEmpty else {
+            show("Nothing is safe to stop right now.")
+            return
+        }
+        request(.quit, on: leftovers.flatMap(\.members), title: leftovers.count == 1 ? "1 leftover" : "\(leftovers.count) leftovers")
     }
 
     func confirm() {
@@ -156,24 +196,28 @@ final class ActionController {
 
     // Quit only asks a program to exit and apps still prompt to save, so it runs at once.
     // Force Quit and Suspend can lose work, so they still confirm.
-    private func ask(_ pending: PendingAction) {
-        if pending.action == .resume || pending.action == .quit {
+    private func ask(_ pending: PendingAction, confirmsQuit: Bool = false) {
+        if pending.action == .resume || (pending.action == .quit && !confirmsQuit) {
             run(pending)
         } else {
             self.pending = pending
         }
     }
 
-    // The confirmation may have sat open for a while, so act on what is running now rather than the snapshot shown in the dialog.
+    // A paused window or an open confirmation can be minutes old, so this reaches what it showed that is still running, and what
+    // that has started since. Anything else running there now was never shown, so it is left alone.
     private func run(_ pending: PendingAction) {
         switch pending.target {
         case .group(let snapshot):
-            guard let current = store.liveGroup(id: snapshot.id) else {
+            // An app's group ID passes to another copy of it when one opens or quits in a different folder.
+            let groups = store.mcpSnapshot?.groups ?? store.liveGroups
+            guard let live = groups.first(where: { ($0.bundlePath ?? $0.id) == (snapshot.bundlePath ?? snapshot.id) }),
+                  let current = AlertAction.quitTarget(in: live, processIDs: snapshot.processes.map(\.id), mainPid: snapshot.mainPid) else {
                 show("\(snapshot.name) has already exited.")
                 return
             }
-            guard ProcessActions.canAct(on: current, action: pending.action) else {
-                show(Self.refusal(pending.action, current))
+            guard current.processes.count == live.processes.count || ProcessActions.hasRunningApp(current) else {
+                perform(pending.action, on: current.processes.map(\.sample), of: snapshot.name)
                 return
             }
             show(ProcessActions.perform(pending.action, on: current).message(for: pending.action, name: current.name))
@@ -186,11 +230,21 @@ final class ActionController {
         case .processes(let items, let title):
             let current = items.compactMap { store.liveProcess(id: $0.sample.id) }
             guard !current.isEmpty else {
-                show("\(title) has already exited.")
+                show("\(title) already exited.")
                 return
             }
-            show(ProcessActions.perform(pending.action, on: current).message(for: pending.action, name: title))
+            if let stackName = pending.stackName {
+                perform(pending.action, on: current, of: stackName)
+            } else {
+                show(ProcessActions.perform(pending.action, on: current).message(for: pending.action, name: title))
+            }
         }
+    }
+
+    private func perform(_ action: ProcessAction, on samples: [ProcessSample], of name: String) {
+        let outcome = ProcessActions.perform(action, on: samples)
+        let count = outcome.succeeded > 0 ? outcome.succeeded : samples.count
+        show(outcome.message(for: action, name: "\(count) \(name) \(count == 1 ? "process" : "processes")"))
     }
 }
 

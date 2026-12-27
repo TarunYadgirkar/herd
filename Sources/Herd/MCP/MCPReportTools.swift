@@ -14,7 +14,7 @@ enum MCPReportTools {
             "not_in_a_project": .array(report.unowned.map(project)),
             "duplicates": .array(report.duplicates.map { set in
                 [
-                    "tool": .string(set.title),
+                    "tool": MCPFormat.text(set.copies.first.map(MCPFormat.title)),
                     "total_memory_mb": MCPFormat.megabytes(set.totalMemory),
                     "copies": .array(set.copies.map(copy)),
                 ]
@@ -26,14 +26,15 @@ enum MCPReportTools {
     }
 
     private static func project(_ summary: ProjectSummary) -> JSONValue {
-        [
+        let usage = MCPReadTools.usage(summary.group.processes.map(\.sample))
+        return [
             "id": .string(summary.id),
             "name": .string(summary.name),
             "folder": MCPFormat.text(summary.root.map(ScriptLabel.abbreviate)),
             "runtimes": .array(summary.runtimes.map { .string($0.rawValue) }),
             "ports": .array(summary.ports.map { .number(Double($0)) }),
-            "cpu_percent": MCPFormat.round(summary.metrics.cpu),
-            "memory_mb": MCPFormat.megabytes(summary.metrics.memory),
+            "cpu_percent": usage["cpu_percent"] ?? .null,
+            "memory_mb": usage["memory_mb"] ?? .null,
             "idle_minutes": MCPFormat.minutes(summary.idle),
             "running_since": MCPFormat.time(summary.oldestStart),
             "started_by": .array(summary.launchers.map { .string($0.name) }),
@@ -43,11 +44,11 @@ enum MCPReportTools {
 
     private static func copy(_ copy: ProcessCopy) -> JSONValue {
         [
-            "tool": .string(copy.title),
+            "tool": .string(MCPFormat.title(copy)),
             "pid": .number(Double(copy.root.pid)),
             "project": MCPFormat.text(copy.projectName),
             "started_by": MCPFormat.text(copy.launcher?.name),
-            "memory_mb": MCPFormat.megabytes(copy.memory),
+            "memory_mb": MCPReadTools.usage(copy.members.map(\.sample))["memory_mb"] ?? .null,
             "idle_minutes": MCPFormat.minutes(copy.idle),
             "launcher_quit": .bool(copy.isOrphan),
             "safe_to_stop": .bool(copy.isSafeToStop),
@@ -57,9 +58,10 @@ enum MCPReportTools {
 
     private static func reason(_ copy: ProcessCopy) -> String {
         if copy.isProtected { return "Part of Herd or macOS, so it is never stopped." }
-        if copy.isOrphan { return "The app that started it has quit." }
-        if copy.isSessionKeeper { return "The newest copy in its session, which may still call it." }
-        return copy.isSafeToStop ? "An idle extra copy in a session that has a newer one." : "Used recently."
+        if copy.isListening { return "It is waiting for connections, so something may still use it." }
+        guard copy.hasLostItsSession else { return "A session may still use it." }
+        if copy.hasUnmeasuredConnection { return "It has a network connection Herd wasn't measuring, so it may still be busy." }
+        return copy.isSafeToStop ? "The app that started it has quit." : "The app that started it has quit, but it has not been idle for 30 minutes."
     }
 
     // MARK: Energy
@@ -74,12 +76,13 @@ enum MCPReportTools {
                     "name": .string(app.name),
                     "watt_hours": MCPFormat.round(app.energyWattHours, places: 3),
                     "cpu_minutes": MCPFormat.round(app.cpuSeconds / 60),
-                    "network_mb": MCPFormat.megabytes(UInt64(max(app.networkBytes, 0))),
-                    "disk_mb": MCPFormat.megabytes(UInt64(max(app.diskBytes, 0))),
-                    "peak_memory_mb": MCPFormat.megabytes(UInt64(max(app.peakMemory, 0))),
+                    "network_mb": MCPFormat.megabytes(app.networkBytes),
+                    "disk_mb": MCPFormat.megabytes(app.diskBytes),
+                    "peak_memory_mb": MCPFormat.megabytes(app.peakMemory),
                     "last_seen": MCPFormat.time(app.lastSeen),
                 ]
             }),
+            "network_note": "Network by app covers only the time Herd was measuring it. In Light mode that is while Herd's window is open.",
         ]
     }
 
@@ -115,7 +118,7 @@ enum MCPReportTools {
         var summaries: [String: JSONValue] = [:]
         for metric in metrics {
             let values = points.compactMap(metric.value)
-            guard let low = values.min(), let high = values.max() else { continue }
+            guard let low = values.min(), let high = points.map(\.atPeak).compactMap(metric.value).max() else { continue }
             summaries[metric.name] = [
                 "min": MCPFormat.round(low, places: metric.places),
                 "average": MCPFormat.round(values.reduce(0, +) / Double(values.count), places: metric.places),
@@ -128,7 +131,8 @@ enum MCPReportTools {
             "from": MCPFormat.time(first.date),
             "to": MCPFormat.time(last.date),
             "samples": .number(Double(points.count)),
-            "series_note": .string("Each series is up to \(seriesLength) averages, evenly spaced from oldest to newest."),
+            "series_note": .string("Each series is up to \(seriesLength) averages, evenly spaced from oldest to newest. "
+                + "Over 1h and 24h, max is the highest sample for CPU, network and disk, and the highest short average for the rest."),
             "metrics": .object(summaries),
             "leading_apps": .array(leadingApps(points)),
         ]
