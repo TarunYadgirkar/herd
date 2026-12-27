@@ -115,7 +115,7 @@ enum MCPReportTools {
         var summaries: [String: JSONValue] = [:]
         for metric in metrics {
             let values = points.compactMap(metric.value)
-            guard let low = values.min(), let high = values.max() else { continue }
+            guard let low = values.min(), let high = points.map(\.atPeak).compactMap(metric.value).max() else { continue }
             summaries[metric.name] = [
                 "min": MCPFormat.round(low, places: metric.places),
                 "average": MCPFormat.round(values.reduce(0, +) / Double(values.count), places: metric.places),
@@ -128,7 +128,8 @@ enum MCPReportTools {
             "from": MCPFormat.time(first.date),
             "to": MCPFormat.time(last.date),
             "samples": .number(Double(points.count)),
-            "series_note": .string("Each series is up to \(seriesLength) averages, evenly spaced from oldest to newest."),
+            "series_note": .string("Each series is up to \(seriesLength) averages, evenly spaced from oldest to newest. "
+                + "Over 1h and 24h, max is the highest sample for CPU, network and disk, and the highest short average for the rest."),
             "metrics": .object(summaries),
             "leading_apps": .array(leadingApps(points)),
         ]

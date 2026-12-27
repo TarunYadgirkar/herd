@@ -43,7 +43,7 @@ struct ActivityLedger: Sendable {
     }
 
     static func isActive(_ sample: ProcessSample) -> Bool {
-        sample.cpuPercent >= cpuThreshold || sample.netInBps + sample.netOutBps >= networkThreshold
+        sample.cpuPercent >= cpuThreshold || sample.netInBps + sample.netOutBps + sample.localNetBps >= networkThreshold
     }
 }
 

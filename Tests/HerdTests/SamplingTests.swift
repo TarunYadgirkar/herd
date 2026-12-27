@@ -304,3 +304,97 @@ private func spawnChild(_ command: String...) throws -> pid_t {
     guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EAGAIN) }
     return pid
 }
+
+@Suite struct DiskImageTests {
+    // The SSD is busy with other work too, so the quietest of three rounds is the one that counts.
+    @Test func readsFromADiskImageAreNotCountedAsDiskReads() throws {
+        let device = try hdiutil(["attach", "-nomount", "ram://131072"])
+        defer { _ = try? hdiutil(["detach", device]) }
+        let file = open(device.replacingOccurrences(of: "/dev/disk", with: "/dev/rdisk"), O_RDONLY)
+        defer { close(file) }
+        let size = 1 << 26
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: Int(getpagesize()))
+        defer { buffer.deallocate() }
+        let counted = (0..<3).map { _ in
+            let sampler = SystemSampler()
+            _ = sampler.sample()
+            let start = ContinuousClock.now
+            for _ in 0..<16 { #expect(pread(file, buffer, size, 0) == size) }
+            return sampler.sample().diskReadBps * ((ContinuousClock.now - start) / .seconds(1))
+        }
+        #expect(try #require(counted.min()) < Double(size * 8))
+    }
+
+    private func hdiutil(_ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+@Suite struct NetworkSamplerTests {
+    @Test(.timeLimit(.minutes(1))) func trafficInsideThisMacIsNotAnAppsNetworkUse() async throws {
+        let network = NetworkSampler(interval: 1)
+        let local = NetworkSampler(.local, interval: 1)
+        network.start()
+        local.start()
+        defer {
+            network.stop()
+            local.stop()
+        }
+        let chatter = try LocalChatter()
+        var ticks = 0
+        // Two more seconds once local traffic shows up, so the other reader has listed every process too.
+        while ticks < 20 {
+            chatter.send(bytes: 100_000)
+            try await Task.sleep(for: .milliseconds(100))
+            if local.rates()[getpid()] != nil { ticks += 1 }
+        }
+        let rate = network.rates()[getpid()] ?? (0, 0)
+        #expect(rate.inBps + rate.outBps < 100_000)
+        #expect(try #require(local.rates()[getpid()]).outBps > 100_000)
+    }
+
+    @Test func aServerOnlyThisMacTalksToStillCountsAsActive() throws {
+        let extras = ProcessExtras(localNetwork: [getpid(): (inBps: 2_000, outBps: 0)])
+        var seen = try #require(ProcessSampler().sample(extras: extras).first { $0.pid == getpid() })
+        seen.cpuPercent = 0
+        #expect(seen.netInBps + seen.netOutBps == 0)
+        #expect(ActivityLedger.isActive(seen))
+    }
+}
+
+// A socket that sends to itself over 127.0.0.1, so its bytes never reach a network.
+private final class LocalChatter {
+    private let socket = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+
+    init() throws {
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let status = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(socket, $0, length) | getsockname(socket, $0, &length) | connect(socket, $0, length)
+            }
+        }
+        guard status == 0 else { throw POSIXError(.EADDRNOTAVAIL) }
+    }
+
+    deinit { close(socket) }
+
+    func send(bytes: Int) {
+        var packet = [UInt8](repeating: 0, count: 1_000)
+        for _ in 0..<(bytes / packet.count) {
+            Darwin.send(socket, packet, packet.count, 0)
+            recv(socket, &packet, packet.count, 0)
+        }
+    }
+}

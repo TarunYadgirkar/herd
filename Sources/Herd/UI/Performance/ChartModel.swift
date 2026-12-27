@@ -24,12 +24,14 @@ struct ChartSeries: Identifiable {
     var lineWidth: CGFloat = 1.5
     var direction: Double = 1
     var hidesZeroInCallout = false
+    // The highest sample, when the values are averages that hide it.
+    var recordedPeak: Double?
 
     var id: String { name }
 
     var hasData: Bool { values.lazy.compactMap { $0 }.prefix(2).count == 2 }
     var latest: Double? { values.last { $0 != nil } ?? nil }
-    var peak: Double? { values.compactMap { $0 }.max() }
+    var peak: Double? { recordedPeak ?? values.compactMap { $0 }.max() }
 
     // Each contiguous run gets its own series key, so Swift Charts breaks the line across gaps instead of bridging them.
     func plotPoints(dates: [Date], segments: [Int]) -> [PlotPoint] {

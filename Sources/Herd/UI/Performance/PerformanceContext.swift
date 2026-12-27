@@ -38,11 +38,12 @@ struct PerformanceContext {
     }
 
     func peak(_ value: (SystemPoint) -> Double?) -> Double? {
-        points.compactMap(value).max()
+        points.map(\.atPeak).compactMap(value).max()
     }
 }
 
 enum PerformanceCopy {
     static let collecting = "Collecting…"
     static let unavailable = "Unavailable"
+    static let lightModeTraffic = "Light mode in Settings counts app traffic only while a Herd window is showing"
 }

@@ -26,6 +26,8 @@ struct ProcessSample: Sendable, Identifiable, Hashable {
     var isSuspended: Bool
     var isUnavailable: Bool = false
     var hasDetailedCounters: Bool = true
+    // Traffic that never leaves this Mac. It marks a process as active but is no part of its network use.
+    var localNetBps: Double = 0
     var energyImpact: Double = 0
     var idleWakeups: Double = 0
     var cpuSeconds: Double = 0

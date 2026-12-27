@@ -6,6 +6,7 @@ import HerdHelperKit
 struct ProcessExtras {
     var gpu: [pid_t: Double] = [:]
     var network: [pid_t: NetworkSampler.Rate] = [:]
+    var localNetwork: [pid_t: NetworkSampler.Rate] = [:]
     var sleepAssertions: [pid_t: [String]] = [:]
 }
 
@@ -277,6 +278,7 @@ final class ProcessSampler {
     private static func apply(_ extras: ProcessExtras, to sample: inout ProcessSample) {
         sample.gpuPercent = extras.gpu[sample.pid] ?? 0
         sample.sleepAssertions = extras.sleepAssertions[sample.pid] ?? []
+        if let local = extras.localNetwork[sample.pid] { sample.localNetBps = local.inBps + local.outBps }
         guard let rate = extras.network[sample.pid] else { return }
         sample.netInBps = rate.inBps
         sample.netOutBps = rate.outBps
