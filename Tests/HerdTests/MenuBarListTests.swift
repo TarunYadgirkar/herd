@@ -11,7 +11,7 @@ private final class OffscreenPointer {
 
     init(_ view: some View) {
         _ = NSApplication.shared
-        host = NSHostingView(rootView: view)
+        host = NSHostingView(rootView: view.frame(maxHeight: .infinity, alignment: .top))
         host.frame.size = host.fittingSize
         window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -69,12 +69,17 @@ private final class OffscreenPointer {
         return pointer.click(at: Self.quitButton(row))
     }
 
+    private func closeTopApp() {
+        store.show(Array(groups.dropFirst()))
+        pointer.settle()
+    }
+
     @Test func aSecondClickAfterAnAppClosesDoesNotQuitTheNextOne() throws {
         let firstClickLanded = try clickQuit(0)
         #expect(firstClickLanded)
         #expect(apps[0].exits(within: 2))
 
-        store.show(Array(groups.dropFirst()))
+        closeTopApp()
         let secondClickLanded = try clickQuit(0)
         #expect(!secondClickLanded)
         #expect(!apps[1].exits(within: 0.3))
@@ -82,7 +87,7 @@ private final class OffscreenPointer {
 
     @Test func theOtherRowsStayWhereTheyWere() throws {
         try pointer.move(to: Self.quitButton(2))
-        store.show(Array(groups.dropFirst()))
+        closeTopApp()
         let landed = try clickQuit(2)
         #expect(landed)
         #expect(apps[2].exits(within: 2))
@@ -90,7 +95,7 @@ private final class OffscreenPointer {
 
     @Test func theGapClosesOnceThePointerLeaves() throws {
         try pointer.move(to: Self.quitButton(0))
-        store.show(Array(groups.dropFirst()))
+        closeTopApp()
         try pointer.move(to: CGPoint(x: 100, y: 20))
         let landed = try clickQuit(0)
         #expect(landed)
