@@ -24,7 +24,7 @@ Any other MCP app can connect by running this command as a stdio server:
 Read tools: `system_overview`, `battery_status`, `top_apps`, `get_app`, `find_processes`, `dev_projects`, `energy_today`, `history`, `other_macs`, `recent_alerts`.
 Action tools, off until "Let them quit and pause apps" is on: `quit_app`, `pause_app`, `resume_app`, `stop_process`, `stop_leftovers`.
 
-Herd listens on a Unix socket only your user can open. Nothing is shared over the network, and command lines have secrets removed before an assistant sees them.
+Herd listens on a Unix socket only your user can open. Nothing is shared over the network, and Herd hides the passwords, keys and tokens it recognizes in command lines and process titles before an assistant sees them.
 
 ## Scripts and links
 

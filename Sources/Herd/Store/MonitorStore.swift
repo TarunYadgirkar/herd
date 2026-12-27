@@ -161,8 +161,7 @@ final class MonitorStore {
 
     // What assistants read over MCP: the newest frame, which keeps updating while no window is open.
     var mcpSnapshot: MCPSnapshot? {
-        guard let latestFrame else { return nil }
-        return MCPSnapshot(system: latestFrame.system, groups: latestFrame.groups, ledger: projectTracker.ledger, processCount: latestFrame.processCount)
+        latestFrame.flatMap { MCPSnapshot($0, ledger: projectTracker.ledger) }
     }
 
     // The main window reads these, which stand still while it is paused; everything else reads the live ones.

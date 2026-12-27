@@ -128,6 +128,41 @@ private func temporaryDirectory() -> URL {
         #expect(restored.allSatisfy { $0.contributors == nil && $0.cpuUser == 0.25 && $0.atPeak.netIn == 500 })
     }
 
+    // Herd once read a byte count below zero as 2^64, and those totals are still in the saved file.
+    @MainActor @Test func totalsNoDiskCouldReachAreDroppedFromAnOldArchive() throws {
+        let directory = temporaryDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let now = Date().timeIntervalSinceReferenceDate
+        let bytes = [(3.672676407695147e19, 5e9), (1e12, 1.7448799126061609e19), (-1, 1e300)]
+        let apps = bytes.enumerated().map { index, bytes in
+            """
+            {"id":"\(index)","name":"App \(index)","cpuSeconds":60,"energyWattHours":\(3 - index),"energyImpactSum":1,
+            "networkBytes":\(bytes.1),"diskBytes":\(bytes.0),"peakMemory":1048576,"lastSeen":\(now)}
+            """
+        }
+        let file = #"{"version":1,"minute":[],"hour":[],"ledgerDay":\#(now),"ledger":[\#(apps.joined(separator: ","))]}"#
+        try Data(file.utf8).write(to: directory.appending(path: "history.json"))
+        let usage = HistoryArchive(directory: directory).appUsageToday
+        #expect(usage.map(\.diskBytes) == [0, 1e12, 0])
+        #expect(usage.map(\.networkBytes) == [5e9, 0, 0])
+        #expect(usage.map(\.cpuSeconds) == [60, 60, 60])
+    }
+
+    @Test(arguments: [3.672676407695147e19, 1e300, .infinity, -.infinity, .nan, -1]) func anImpossibleTotalNeverCrashes(_ value: Double) {
+        let app = AppUsage(
+            id: "a", name: "a", cpuSeconds: value, energyWattHours: 1, energyImpactSum: 0, networkBytes: value, diskBytes: value,
+            peakMemory: value, lastSeen: Date()
+        )
+        guard case .array(let apps)? = MCPReportTools.energyToday(usage: [app], otherHardwareWattHours: 0, limit: 1)["apps"] else {
+            Issue.record("no apps")
+            return
+        }
+        #expect(apps.first?["watt_hours"] == 1)
+        #expect(!PerformanceFormat.bytes(value).isEmpty)
+        #expect(!PerformanceFormat.cpuTime(value).isEmpty)
+        #expect(MetricColumn.allCases.allSatisfy { !$0.format(value).isEmpty })
+    }
+
     @MainActor @Test func savedHistoryIsReadableOnlyByItsOwner() throws {
         let directory = temporaryDirectory()
         let file = directory.appending(path: "history.json")
