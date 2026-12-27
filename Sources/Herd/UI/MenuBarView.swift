@@ -127,7 +127,7 @@ struct MenuBarView: View {
     @Environment(ActionController.self) private var actions
     @Environment(\.openWindow) private var openWindow
     @AppStorage("menuBarMetric") private var metric: MetricColumn = .cpu
-    @State private var frozenOrder: [String]?
+    @State private var heldRows: [AppGroup]?
     @State private var panelOpens = 0
 
     private static let width: CGFloat = 340
@@ -152,7 +152,7 @@ struct MenuBarView: View {
         .animation(.easeOut(duration: 0.2), value: actions.toast)
         .background(WindowVisibilityReader { visible in
             store.setSurface("menu", visible: visible)
-            if visible { panelOpens += 1 } else { frozenOrder = nil }
+            if visible { panelOpens += 1 } else { heldRows = nil }
         })
         .background(MenuBarPanel.Reader())
     }
@@ -162,13 +162,14 @@ struct MenuBarView: View {
         VStack(spacing: 2) {
             if store.hasFirstFrame {
                 ForEach(topGroups) { group in
-                    GroupRow(
+                    let row = GroupRow(
                         group: group,
                         metric: metric,
                         open: { openMain(selecting: group) },
                         quit: { quit(group) },
                         forceQuit: { forceQuit(group) }
                     )
+                    if store.group(id: group.id) == nil { row.hidden() } else { row }
                 }
             } else {
                 ForEach(0..<Self.rowLimit, id: \.self) { _ in PlaceholderRow() }
@@ -177,7 +178,7 @@ struct MenuBarView: View {
         .id(panelOpens)
         .padding(.horizontal, -6)
         .onHover { hovering in
-            frozenOrder = hovering ? rankedGroups.map(\.id) : nil
+            heldRows = hovering ? rankedGroups : nil
         }
     }
 
@@ -186,9 +187,10 @@ struct MenuBarView: View {
     }
 
     // Rows hold their places while the pointer is over the list, so the quit button can't land on a different app mid-click.
+    // An app that has closed leaves its row empty until the pointer moves away.
     private var topGroups: [AppGroup] {
-        guard let frozenOrder else { return rankedGroups }
-        return frozenOrder.compactMap { id in store.groups.first { $0.id == id } }
+        guard let heldRows else { return rankedGroups }
+        return heldRows.map { store.group(id: $0.id) ?? $0 }
     }
 
     private func openMain() {

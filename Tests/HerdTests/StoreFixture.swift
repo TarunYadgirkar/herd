@@ -20,9 +20,9 @@ final class Sleeper {
 
     var pid: pid_t { process.processIdentifier }
 
-    func sample(name: String = "node") throws -> ProcessSample {
+    func sample(name: String = "node", cpu: Double = 0) throws -> ProcessSample {
         let kernel = try #require(KernelProcessList.process(pid))
-        return .fixture(pid: pid, name: name, start: kernel.startTime)
+        return .fixture(pid: pid, name: name, start: kernel.startTime, cpu: cpu)
     }
 
     // Signals land a moment after the action returns.
@@ -62,9 +62,11 @@ extension MonitorStore {
         MonitorStore(archive: HistoryArchive(directory: FileManager.default.temporaryDirectory.appending(path: "herd-\(UUID().uuidString)")))
     }
 
+    // Publishes as it would with a window open, without starting the samplers an open window turns on.
     func show(_ groups: [AppGroup], cpu: Double = 0, at date: Date = Date()) {
         var system = SystemSnapshot()
         system.cpuUser = cpu
         apply(Frame(date: date, elapsed: 2, system: system, groups: groups, processCount: groups.reduce(0) { $0 + $1.processes.count }), recordsHistory: true)
+        publishDetail()
     }
 }

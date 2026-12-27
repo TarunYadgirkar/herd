@@ -269,7 +269,7 @@ final class MonitorStore {
     // The newest sample even while no window shows it, for sharing with the user's other Macs.
     var latestSystem: SystemSnapshot? { latestFrame?.system }
 
-    private func publishDetail() {
+    func publishDetail() {
         guard let latestFrame else { return }
         groups = latestFrame.groups
         processCount = latestFrame.processCount
