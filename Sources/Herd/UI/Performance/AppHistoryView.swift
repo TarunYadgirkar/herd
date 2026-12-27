@@ -12,7 +12,13 @@ struct AppHistoryView: View {
                 SectionMessage(title: "No history yet", symbol: "clock.arrow.circlepath")
                     .frame(maxHeight: .infinity)
             } else {
-                AppUsageTable(rows: usage.sorted(using: sortOrder), sortOrder: $sortOrder)
+                VStack(alignment: .leading, spacing: 0) {
+                    AppUsageTable(rows: usage.sorted(using: sortOrder), sortOrder: $sortOrder)
+                    Text(PerformanceCopy.lightModeTraffic)
+                        .font(.captionText)
+                        .foregroundStyle(.secondary)
+                        .padding(Theme.innerPadding)
+                }
             }
         }
         .navigationSubtitle("\(PerformanceFormat.wattHours(total)) used today")

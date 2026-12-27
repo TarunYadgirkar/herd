@@ -112,6 +112,12 @@ private struct ThroughputTodayCard: View {
     var body: some View {
         let rows = usage.filter { kind.usage($0) > 0 }.sorted { kind.usage($0) > kind.usage($1) }.prefix(Self.rowLimit)
         PerformanceCard(title: "Today by app") {
+            if kind == .network {
+                Text(PerformanceCopy.lightModeTraffic)
+                    .font(.captionText)
+                    .foregroundStyle(.secondary)
+            }
+        } content: {
             if let top = rows.first.map(kind.usage) {
                 Grid(alignment: .leading, horizontalSpacing: Theme.groupSpacing, verticalSpacing: Theme.itemSpacing) {
                     ForEach(rows) { row in

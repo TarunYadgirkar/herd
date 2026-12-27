@@ -77,7 +77,7 @@ private struct GeneralSettings: View {
     private static var modeHelp: String {
         let light = Int(SamplingEffort.efficient.interval.rawValue)
         let full = Int(SamplingEffort.precise.interval.rawValue)
-        return "Light updates every \(light) seconds to save power. Full updates every \(full == 1 ? "second" : "\(full) seconds"). "
+        return "Light updates every \(light) seconds to save power, and counts app traffic only while a Herd window is showing. Full updates every \(full == 1 ? "second" : "\(full) seconds"). "
             + "Automatic uses Full on the power adapter and Light on battery."
     }
 }
