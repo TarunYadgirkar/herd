@@ -179,6 +179,11 @@ final class ProcessSampler {
         ended.insert(index)
         guard let parent = kernelList.firstIndex(where: { $0.pid == proc.ppid }), readings[parent] != nil else { return }
         read(parent, of: kernelList, into: &readings, ended: &ended)
+        // By now the parent can also have the CPU of another child, one that ended after it was read.
+        for sibling in kernelList.indices where kernelList[sibling].ppid == proc.ppid && readings[sibling] != nil {
+            guard readDirect(kernelList[sibling].pid) == nil, errno == ESRCH else { continue }
+            read(sibling, of: kernelList, into: &readings, ended: &ended)
+        }
     }
 
     // The root helper gives the same exact counters Herd reads for its own processes; top only stands in when the helper can't answer.

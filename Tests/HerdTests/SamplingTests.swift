@@ -86,16 +86,20 @@ import Testing
 
     enum Moment { case listTaken, parentRead, childRead }
 
-    // The parent has the child's CPU as soon as it reaps it, which can be at any point after the list was taken.
+    // The parent has a child's CPU as soon as it reaps it, which can be at any point after the list was taken. The older of the
+    // two children is read before the younger one.
     @Test(arguments: [Moment.listTaken, .parentRead, .childRead])
-    func cpuOfAChildThatEndsDuringATickIsNotChargedAgain(moment: Moment) async throws {
-        var ending: pid_t?
+    func cpuOfChildrenThatEndDuringATickIsNotChargedAgain(moment: Moment) async throws {
+        var ending: [pid_t] = []
         func pass(_ current: Moment) {
-            guard current == moment, let child = ending else { return }
-            kill(child, SIGKILL)
-            waitpid(child, nil, 0)
-            ending = nil
+            guard current == moment else { return }
+            for child in ending {
+                kill(child, SIGKILL)
+                waitpid(child, nil, 0)
+            }
+            ending = []
         }
+        let sibling = try spawnChild("/usr/bin/yes")
         let child = try spawnChild("/usr/bin/yes")
         let sampler = ProcessSampler(listProcesses: { buffer in
             let list = KernelProcessList.all(reusing: &buffer)
@@ -108,9 +112,9 @@ import Testing
             return proc_pid_rusage(pid, RUSAGE_INFO_V6, usage)
         })
         let worker = try await sampleUntilBusy(sampler) { $0.pid == child }
-        #expect(try cpuCharged(by: sampler) { ending = child } < worker.cpuSeconds / 2)
+        #expect(try cpuCharged(by: sampler) { ending = [sibling, child] } < worker.cpuSeconds / 2)
         #expect(try cpuCharged(by: sampler) {} < worker.cpuSeconds / 2)
-        #expect(ending == nil)
+        #expect(ending.isEmpty)
     }
 
     // Terminal starts each shell through login, which runs as root. Herd can't read it without the helper, and the helper
