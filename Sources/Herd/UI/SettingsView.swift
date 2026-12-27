@@ -157,6 +157,7 @@ private struct RemoteSettings: View {
 
     private func configureServer() {
         AppDelegate.remoteServer.configure(sharesStats: shareStats, acceptsReports: acceptReports)
+        isKeyRefused = AppDelegate.remoteServer.lacksKey
     }
 
     private func copy(_ text: String?) {
@@ -233,6 +234,7 @@ private struct RemoteSettings: View {
                         + "Give a second iPhone its own name in the address.")
             }
         }
+        .onAppear { isKeyRefused = AppDelegate.remoteServer.lacksKey }
     }
 }
 
