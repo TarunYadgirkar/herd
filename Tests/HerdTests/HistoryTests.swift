@@ -148,6 +148,20 @@ private func temporaryDirectory() -> URL {
         #expect(usage.map(\.cpuSeconds) == [60, 60, 60])
     }
 
+    // Herd once charged apps for more CPU than the whole Mac has, and those readings are still in the saved points.
+    @MainActor @Test func readingsAboveEveryCoreAreDroppedFromAnOldArchive() throws {
+        let directory = temporaryDirectory()
+        let saved = HistoryArchive(directory: directory)
+        let most = Double(ProcessInfo.processInfo.processorCount) * 100
+        let groups = [group("Claude", cpu: 179_360, memory: 3), group("Xcode", cpu: most, memory: 2), group("Slack", cpu: 5, memory: 1)]
+        saved.record(SystemSnapshot(), groups: groups, elapsed: 2, rateWindow: 2, at: Date())
+        saved.save(waitUntilWritten: true)
+        let restored = HistoryArchive(directory: directory)
+        for range in [HistoryRange.hour, .day] {
+            #expect(restored.points(in: range).map { $0.contributors?.map(\.name) } == [["Xcode", "Slack"]])
+        }
+    }
+
     @Test(arguments: [3.672676407695147e19, 1e300, .infinity, -.infinity, .nan, -1]) func anImpossibleTotalNeverCrashes(_ value: Double) {
         let app = AppUsage(
             id: "a", name: "a", cpuSeconds: value, energyWattHours: 1, energyImpactSum: 0, networkBytes: value, diskBytes: value,

@@ -229,7 +229,7 @@ extension HistoryArchive {
 
     private static func recent(_ points: [SystemPoint], within window: TimeInterval, of now: Date) -> [SystemPoint] {
         let cutoff = now.addingTimeInterval(-window)
-        return points.filter { $0.date >= cutoff && $0.date <= now }.sorted { $0.date < $1.date }
+        return points.filter { $0.date >= cutoff && $0.date <= now }.sorted { $0.date < $1.date }.map { $0.droppingImpossibleCPU() }
     }
 
     nonisolated private static func write(_ data: Data, to url: URL, in directory: URL) {
@@ -268,6 +268,15 @@ private struct LedgerDay {
 struct UsageSpan {
     let elapsed: TimeInterval
     let rateWindow: TimeInterval
+}
+
+private extension SystemPoint {
+    // Earlier versions could charge an app for more CPU than every core together has.
+    func droppingImpossibleCPU() -> SystemPoint {
+        var point = self
+        point.contributors?.removeAll { $0.cpu > Double(ProcessInfo.processInfo.processorCount) * 100 }
+        return point
+    }
 }
 
 private extension AppUsage {
