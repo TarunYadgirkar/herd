@@ -209,7 +209,9 @@ final class ActionController {
     private func run(_ pending: PendingAction) {
         switch pending.target {
         case .group(let snapshot):
-            guard let live = store.liveGroup(id: snapshot.id),
+            // An app's group ID passes to another copy of it when one opens or quits in a different folder.
+            let groups = store.mcpSnapshot?.groups ?? store.liveGroups
+            guard let live = groups.first(where: { ($0.bundlePath ?? $0.id) == (snapshot.bundlePath ?? snapshot.id) }),
                   let current = AlertAction.quitTarget(in: live, processIDs: snapshot.processes.map(\.id), mainPid: snapshot.mainPid) else {
                 show("\(snapshot.name) has already exited.")
                 return

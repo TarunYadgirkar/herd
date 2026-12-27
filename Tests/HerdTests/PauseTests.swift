@@ -253,6 +253,30 @@ import Testing
         #expect(actions.toast == action.doneMessage("1 bundle:editor process"))
     }
 
+    // Copies in different folders share a bundle ID, so all but one have their folder added to their group ID.
+    private func copy(_ process: Sleeper, in folder: String, id: String = "bundle:editor") throws -> AppGroup {
+        let sample = try process.sample(name: "Editor", path: "\(folder)/Editor.app/Contents/MacOS/Editor")
+        return .fixture(id, bundle: "\(folder)/Editor.app", main: process.pid, [(sample, "Editor")])
+    }
+
+    @Test(arguments: [ProcessAction.quit, .forceQuit]) func aCopyOpenedFromAnotherFolderDoesNotTakeThePlaceOfTheOneShown(action: ProcessAction) throws {
+        store.show([try copy(old, in: "/Users/x")])
+        store.isPaused = true
+        store.show([try copy(new, in: "/Applications"), try copy(old, in: "/Users/x", id: "bundle:editor|/Users/x/Editor.app")])
+        actions.request(action, on: try pausedRow())
+        actions.confirm()
+        #expect(old.exits(within: 2))
+        #expect(new.wasLeftAlone())
+    }
+
+    @Test func forceQuitStillReachesACopyWhenTheOtherQuitsWhileItAsks() throws {
+        store.show([try copy(new, in: "/Applications"), try copy(old, in: "/Users/x", id: "bundle:editor|/Users/x/Editor.app")])
+        actions.request(.forceQuit, on: try #require(store.groups.last))
+        store.show([try copy(old, in: "/Users/x")])
+        actions.confirm()
+        #expect(old.exits(within: 2))
+    }
+
     @Test func stopLeftoversSkipsAToolThatHasBecomeBusySinceThePause() throws {
         let start = Date()
         func show(_ minutes: Double, cpu: Double) throws {
