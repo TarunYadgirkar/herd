@@ -157,8 +157,12 @@ import Testing
         .fixture("shop", project: "/Users/x/shop", try members.map { (try $0.sample(), "server \($0.pid)") })
     }
 
-    private func app(_ members: [Sleeper]) throws -> AppGroup {
-        .fixture("bundle:editor", bundle: "/Applications/Editor.app", main: members[0].pid, try members.map { (try $0.sample(name: "Editor"), "Editor") })
+    private func app(_ members: [Sleeper], helper: pid_t? = nil) throws -> AppGroup {
+        let helpers = try [helper].compactMap(\.self).map { (try ProcessSample.running($0, name: "Helper"), "Helper") }
+        return .fixture(
+            "bundle:editor", bundle: "/Applications/Editor.app", main: members[0].pid,
+            try members.map { (try $0.sample(name: "Editor", path: "/Applications/Editor.app/Contents/MacOS/Editor"), "Editor") } + helpers
+        )
     }
 
     private func pausedRow() throws -> TableRowItem {
@@ -176,14 +180,22 @@ import Testing
     }
 
     // The menu bar list stays live, so what it names is the project as it runs now.
-    @Test func theMenuBarStillEndsTheWholeProjectWhileTheWindowIsPaused() throws {
+    @Test func theMenuBarEndsTheProjectItListsWhileTheWindowIsPaused() throws {
         store.show([try project([old])])
         store.isPaused = true
+        store.show([try project([old, new])])
+        actions.runConfirmed(.forceQuit, on: try #require(store.liveGroups.first))
+        #expect(old.exits(within: 2))
+        #expect(new.exits(within: 2))
+    }
+
+    @Test func theMenuBarLeavesWhatStartedWhileItAsked() throws {
+        store.show([try project([old])])
         let asked = try #require(store.liveGroups.first)
         store.show([try project([old, new])])
         actions.runConfirmed(.forceQuit, on: asked)
         #expect(old.exits(within: 2))
-        #expect(new.exits(within: 2))
+        #expect(new.wasLeftAlone())
     }
 
     @Test func quittingAnAppThatWasReopenedSinceThePauseDoesNothing() throws {
@@ -196,13 +208,101 @@ import Testing
     }
 
     @Test func pausingAnAppStillReachesTheHelpersItStartedSince() throws {
-        store.show([try app([old])])
+        let (main, helper) = try Sleeper.withChild()
+        store.show([try app([main])])
         store.isPaused = true
-        store.show([try app([old, new])])
+        store.show([try app([main], helper: helper)])
         actions.request(.suspend, on: try pausedRow())
         actions.confirm()
-        #expect(old.isStopped)
-        #expect(new.isStopped)
+        #expect(main.isStopped)
+        #expect(KernelProcessList.process(helper)?.isStopped == true)
+        kill(helper, SIGKILL)
+    }
+
+    // `open -n` starts a second copy, and macOS lists the newest first.
+    @Test(arguments: [ProcessAction.quit, .forceQuit]) func aCopyOfAnAppOpenedSinceThePauseIsLeftAlone(action: ProcessAction) throws {
+        let copies = try [Sleeper.unbundledApp(), Sleeper.unbundledApp()]
+        store.show([try app([copies[0]])])
+        store.isPaused = true
+        store.show([try app([copies[1], copies[0]])])
+        actions.request(action, on: try pausedRow())
+        actions.confirm()
+        #expect(action == .quit ? copies[0].quitItself(within: 3) : copies[0].exits(within: 2))
+        #expect(copies[1].wasLeftAlone())
+    }
+
+    @Test func quittingTheMainProcessOfAnAppLeavesACopyOpenedSinceThePause() throws {
+        let copies = try [Sleeper.unbundledApp(), Sleeper.unbundledApp()]
+        store.show([try app([copies[0], old])])
+        store.isPaused = true
+        store.show([try app([copies[1], copies[0], old])])
+        actions.request(.quit, on: try #require(try pausedRow().children?.first { $0.pid == copies[0].pid }))
+        #expect(copies[0].quitItself(within: 3))
+        #expect(copies[1].wasLeftAlone())
+    }
+
+    // Each run of a command-line tool that comes in a bundle, such as Claude Code, is a session of its own.
+    @Test(arguments: [ProcessAction.quit, .forceQuit]) func aSessionStartedSinceThePauseIsLeftAlone(action: ProcessAction) throws {
+        store.show([try app([old])])
+        store.isPaused = true
+        store.show([try app([new, old])])
+        actions.request(action, on: try pausedRow())
+        actions.confirm()
+        #expect(old.exits(within: 2))
+        #expect(new.wasLeftAlone())
+        #expect(actions.toast == action.doneMessage("1 bundle:editor process"))
+    }
+
+    // Copies in different folders share a bundle ID, so all but one have their folder added to their group ID.
+    private func copy(_ process: Sleeper, in folder: String, id: String = "bundle:editor") throws -> AppGroup {
+        let sample = try process.sample(name: "Editor", path: "\(folder)/Editor.app/Contents/MacOS/Editor")
+        return .fixture(id, bundle: "\(folder)/Editor.app", main: process.pid, [(sample, "Editor")])
+    }
+
+    @Test(arguments: [ProcessAction.quit, .forceQuit]) func aCopyOpenedFromAnotherFolderDoesNotTakeThePlaceOfTheOneShown(action: ProcessAction) throws {
+        store.show([try copy(old, in: "/Users/x")])
+        store.isPaused = true
+        store.show([try copy(new, in: "/Applications"), try copy(old, in: "/Users/x", id: "bundle:editor|/Users/x/Editor.app")])
+        actions.request(action, on: try pausedRow())
+        actions.confirm()
+        #expect(old.exits(within: 2))
+        #expect(new.wasLeftAlone())
+    }
+
+    @Test func forceQuitStillReachesACopyWhenTheOtherQuitsWhileItAsks() throws {
+        store.show([try copy(new, in: "/Applications"), try copy(old, in: "/Users/x", id: "bundle:editor|/Users/x/Editor.app")])
+        actions.request(.forceQuit, on: try #require(store.groups.last))
+        store.show([try copy(old, in: "/Users/x")])
+        actions.confirm()
+        #expect(old.exits(within: 2))
+    }
+
+    @Test func stopLeftoversSkipsAToolThatHasBecomeBusySinceThePause() throws {
+        let start = Date()
+        func show(_ minutes: Double, cpu: Double) throws {
+            let tools = try [old, new].map { orphan(try $0.sample(cpu: $0 === old ? cpu : 0)) }
+            store.show([.fixture("shop", project: "/Users/x/shop", tools.map { ($0, "server \($0.pid)") })], at: start.addingTimeInterval(minutes * 60))
+        }
+        for tick in 0...80 { try show(Double(tick) * 0.4, cpu: 0) }
+        store.isPaused = true
+        for tick in 81...90 { try show(Double(tick) * 0.4, cpu: 60) }
+        let page = ProjectInsights.report(groups: store.groups, ledger: store.projectActivity).leftovers
+        #expect(page.count == 2)
+        actions.stopLeftovers(page.filter { $0.root.pid == old.pid })
+        #expect(actions.toast == "Nothing is safe to stop right now.")
+        actions.stopLeftovers(page)
+        #expect(actions.toast == "Asked 1 leftover to quit")
+        #expect(new.exits(within: 2))
+        #expect(old.wasLeftAlone())
+    }
+
+    // The app that started it, whose pid is above the highest one macOS hands out, has quit.
+    private func orphan(_ sample: ProcessSample) -> ProcessSample {
+        ProcessSample(
+            id: sample.id, pid: sample.pid, ppid: 1, responsiblePid: 4_000_000, uid: sample.uid, name: sample.name, path: sample.path,
+            arguments: sample.arguments, startTime: sample.startTime, cpuPercent: sample.cpuPercent, memoryBytes: 0, energyWatts: 0,
+            diskReadBps: 0, diskWriteBps: 0, netInBps: 0, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
+        )
     }
 
     // macOS hands a finished process's pid to a new one, so the row's pid can belong to a stranger.

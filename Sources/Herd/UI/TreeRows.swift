@@ -37,7 +37,7 @@ enum TreeRowBuilder {
         let matches = needle.isEmpty || matches(node, needle)
         guard matches || !kids.isEmpty else { return nil }
         let sample = node.member.sample
-        let isMain = node.group.mainPid == pid && node.group.bundlePath != nil
+        let isMain = node.group.mainPid == pid && node.group.bundlePath != nil && !hasOtherRuns(node)
         return TableRowItem(
             id: node.member.id,
             role: isMain ? .group : .process,
@@ -55,6 +55,12 @@ enum TreeRowBuilder {
             badges: TableRowItem.Badges([sample]),
             children: kids.isEmpty ? nil : kids
         )
+    }
+
+    // Another copy of an app, or another session of a command-line tool in a bundle, has a row of its own.
+    private static func hasOtherRuns(_ node: Node) -> Bool {
+        let main = node.member.sample
+        return node.group.processes.contains { $0.sample.path == main.path && $0.sample.pid != main.pid && $0.sample.ppid != main.pid }
     }
 
     private static func subtitle(_ node: Node, isMain: Bool) -> String? {

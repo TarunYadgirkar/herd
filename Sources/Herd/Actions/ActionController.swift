@@ -10,15 +10,12 @@ struct PendingAction: Identifiable {
 
     let action: ProcessAction
     let target: Target
-    // Set when the group came from a paused window, which can be minutes old.
-    var isFromPausedWindow = false
     // Set for a stack, whose processes are counted again once the action has reached them.
     var stackName: String?
 
-    init(action: ProcessAction, group: AppGroup, isFromPausedWindow: Bool = false) {
+    init(action: ProcessAction, group: AppGroup) {
         self.action = action
         target = .group(group)
-        self.isFromPausedWindow = isFromPausedWindow
     }
 
     init(action: ProcessAction, process: ProcessSample, groupName: String) {
@@ -110,7 +107,7 @@ final class ActionController {
             show(Self.refusal(action, group))
             return
         }
-        ask(PendingAction(action: action, group: group, isFromPausedWindow: store.isPaused))
+        ask(PendingAction(action: action, group: group))
     }
 
     func request(_ action: ProcessAction, on sample: ProcessSample, groupName: String) {
@@ -132,8 +129,14 @@ final class ActionController {
 
     // A stack, or what a search left of a project, stands for only the processes it shows.
     func request(_ action: ProcessAction, on row: TableRowItem) {
-        guard let part = row.part, !quitsAsApp(action, part, of: row.group) else {
+        guard let part = row.part else {
             request(action, on: row.group)
+            return
+        }
+        // An app's Quit command goes to its main process alone and lets it save first, which a signal doesn't.
+        if action == .quit, let app = AlertAction.quitTarget(in: row.group, processIDs: part.map(\.id)), app.isSafeQuitTarget,
+           part.contains(where: { $0.sample.pid == app.mainPid }), ProcessActions.hasRunningApp(app) {
+            request(action, on: app)
             return
         }
         if part.count == 1 {
@@ -146,9 +149,16 @@ final class ActionController {
         }
     }
 
-    // An app's Quit command goes to its main process alone and lets it save first, which a signal doesn't.
-    private func quitsAsApp(_ action: ProcessAction, _ part: [GroupedProcess], of group: AppGroup) -> Bool {
-        action == .quit && group.isSafeQuitTarget && part.contains { $0.sample.pid == group.mainPid } && ProcessActions.hasRunningApp(group)
+    // A paused page goes on offering a tool that has become busy since.
+    func stopLeftovers(_ shown: [ProcessCopy]) {
+        let ids = Set(shown.map(\.id))
+        let current = store.mcpSnapshot.map { ProjectInsights.report(groups: $0.groups, ledger: $0.ledger).leftovers } ?? []
+        let leftovers = current.filter { ids.contains($0.id) }
+        guard !leftovers.isEmpty else {
+            show("Nothing is safe to stop right now.")
+            return
+        }
+        request(.quit, on: leftovers.flatMap(\.members), title: leftovers.count == 1 ? "1 leftover" : "\(leftovers.count) leftovers")
     }
 
     func confirm() {
@@ -194,26 +204,20 @@ final class ActionController {
         }
     }
 
-    // The confirmation may have sat open for a while, so act on what is running now rather than the snapshot shown in the dialog.
+    // A paused window or an open confirmation can be minutes old, so this reaches what it showed that is still running, and what
+    // that has started since. Anything else running there now was never shown, so it is left alone.
     private func run(_ pending: PendingAction) {
         switch pending.target {
         case .group(let snapshot):
-            let shown = Set(snapshot.processes.map(\.id))
-            let current = store.liveGroup(id: snapshot.id)
-            let survivors = current?.processes.map(\.sample).filter { !pending.isFromPausedWindow || shown.contains($0.id) } ?? []
-            guard let current, !survivors.isEmpty else {
+            // An app's group ID passes to another copy of it when one opens or quits in a different folder.
+            let groups = store.mcpSnapshot?.groups ?? store.liveGroups
+            guard let live = groups.first(where: { ($0.bundlePath ?? $0.id) == (snapshot.bundlePath ?? snapshot.id) }),
+                  let current = AlertAction.quitTarget(in: live, processIDs: snapshot.processes.map(\.id), mainPid: snapshot.mainPid) else {
                 show("\(snapshot.name) has already exited.")
                 return
             }
-            // An app still running since the pause acts as a whole, but anything started since in a project was never on the row,
-            // so it is left alone.
-            let isSameApp = current.bundlePath != nil && survivors.contains { $0.pid == snapshot.mainPid }
-            guard isSameApp || survivors.count == current.processes.count else {
-                perform(pending.action, on: survivors, of: snapshot.name)
-                return
-            }
-            guard ProcessActions.canAct(on: current, action: pending.action) else {
-                show(Self.refusal(pending.action, current))
+            guard current.processes.count == live.processes.count || ProcessActions.hasRunningApp(current) else {
+                perform(pending.action, on: current.processes.map(\.sample), of: snapshot.name)
                 return
             }
             show(ProcessActions.perform(pending.action, on: current).message(for: pending.action, name: current.name))

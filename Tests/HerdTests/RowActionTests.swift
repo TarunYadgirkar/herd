@@ -116,30 +116,112 @@ import Testing
     }
 
     @Test func aWorkerRestartedWhileForceQuitAsksIsEndedToo() throws {
-        store.show([part([server, workers[0]])])
-        actions.request(.forceQuit, on: try row(of: [server, workers[0]]))
-        store.show([part([server, workers[1]])])
+        let (supervisor, worker) = try Sleeper.withChild()
+        store.show([try shop([supervisor.pid, workers[0].pid])])
+        actions.request(.forceQuit, on: try #require(store.groups.first))
+        store.show([try shop([supervisor.pid, worker])])
         actions.confirm()
-        #expect(server.exits(within: 2))
-        #expect(workers[1].exits(within: 2))
+        #expect(supervisor.exits(within: 2))
+        #expect(isGone(worker))
     }
 
     // The table can hold a row for a few seconds after a newer reading arrives.
-    @Test func quittingFromARowOneUpdateBehindReachesTheWholeProject() throws {
-        let behind = try row(of: [server])
-        store.show([part([server, workers[1]])])
+    @Test func quittingFromARowOneUpdateBehindReachesWhatTheProjectHasStartedSince() throws {
+        let (supervisor, worker) = try Sleeper.withChild()
+        let behind = try #require(TableRowBuilder.rows(for: [try shop([supervisor.pid])], query: "").first)
+        store.show([try shop([supervisor.pid, worker, workers[0].pid])])
         actions.request(.quit, on: behind)
-        #expect(server.exits(within: 2))
-        #expect(workers[1].exits(within: 2))
+        #expect(supervisor.exits(within: 2))
+        #expect(isGone(worker))
+        #expect(workers[0].wasLeftAlone())
     }
 
-    private func part(_ members: [Sleeper]) -> AppGroup {
-        let pids = members.map(\.pid)
-        return .fixture("shop", project: "/Users/x/shop", project.processes.filter { pids.contains($0.sample.pid) }.map { ($0.sample, $0.title) })
+    @Test func aProgramThatTookThePlaceOfTheOneForceQuitAsksAboutIsLeftAlone() throws {
+        store.show([try shop([workers[0].pid])])
+        actions.request(.forceQuit, on: try #require(store.groups.first))
+        store.show([try shop([workers[1].pid])])
+        actions.confirm()
+        #expect(actions.toast == "shop has already exited.")
+        #expect(workers[1].wasLeftAlone())
     }
 
-    private func row(of members: [Sleeper]) throws -> TableRowItem {
-        try #require(TableRowBuilder.rows(for: [part(members)], query: "").first)
+    private func shop(_ pids: [pid_t]) throws -> AppGroup {
+        .fixture("shop", project: "/Users/x/shop", try pids.map { (try .running($0), "server \($0)") })
+    }
+
+    private func isGone(_ pid: pid_t) -> Bool {
+        let deadline = Date().addingTimeInterval(2)
+        while kill(pid, 0) == 0, Date() < deadline { usleep(10_000) }
+        return kill(pid, 0) != 0
+    }
+
+    private func editor(_ pids: [pid_t], regular: Bool = true) throws -> AppGroup {
+        let samples = try pids.map { try ProcessSample.running($0, name: "Editor", path: "/Applications/Editor.app/Contents/MacOS/Editor") }
+        return try #require(AppGrouper().group(samples, regularAppPids: regular ? Set(pids) : []).first)
+    }
+
+    // A tree row shows one process, and the other runs of a bundled command-line tool have rows of their own.
+    @Test func quittingOneSessionInTheTreeLeavesTheOthersRunning() throws {
+        let group = try editor((workers + [server]).map(\.pid), regular: false)
+        store.show([group])
+        actions.request(.quit, on: try #require(TreeRowBuilder.rows(for: [group], query: "").first { $0.pid == group.mainPid }))
+        let sessions = workers + [server]
+        #expect(try #require(sessions.first { $0.pid == group.mainPid }).exits(within: 2))
+        #expect(sessions.filter { $0.pid != group.mainPid }.allSatisfy { $0.wasLeftAlone() })
+    }
+
+    @Test func aTreeRowStillStandsForAnAppWithOneCopyOpen() throws {
+        let main = ProcessSample.fixture(pid: 500, path: "/Applications/Bar.app/Contents/MacOS/Bar")
+        let helper = ProcessSample.fixture(pid: 501, path: "/Applications/Bar.app/Contents/Helpers/Helper")
+        let groups = AppGrouper().group([main, helper], regularAppPids: [])
+        #expect(TreeRowBuilder.rows(for: groups, query: "").first { $0.pid == 500 }?.role == .group)
+    }
+
+    @Test func theSecondCopyOfAnAppIsAskedToQuitToo() throws {
+        let copies = try [Sleeper.unbundledApp(), Sleeper.unbundledApp()]
+        let group = try editor(copies.map(\.pid))
+        store.show([group])
+        #expect(group.mainPid == copies[0].pid)
+        actions.request(.quit, on: try #require(TreeRowBuilder.rows(for: [group], query: "").first { $0.pid == copies[1].pid }))
+        #expect(copies[1].quitItself(within: 3))
+        #expect(copies[0].wasLeftAlone())
+    }
+
+    @Test func quittingOneCopyOfAnAppLeavesAnotherPaused() throws {
+        let copies = try [Sleeper.unbundledApp(), Sleeper.unbundledApp()]
+        kill(copies[1].pid, SIGSTOP)
+        while !copies[1].isStopped { usleep(10_000) }
+        let group = try editor(copies.map(\.pid))
+        store.show([group])
+        actions.request(.quit, on: group)
+        #expect(copies[0].quitItself(within: 3))
+        #expect(copies[1].isStopped)
+    }
+
+    // macOS starts a login item itself, so nothing leads from it back to the app.
+    @Test func quittingAPausedAppResumesItsLoginItem() throws {
+        let app = try Sleeper.unbundledApp()
+        for pid in [app.pid, server.pid] { kill(pid, SIGSTOP) }
+        while !app.isStopped || !server.isStopped { usleep(10_000) }
+        let main = try app.sample(name: "Editor", path: "/Applications/Editor.app/Contents/MacOS/Editor")
+        let agent = try server.sample(name: "Agent", path: "/Applications/Editor.app/Contents/Library/LoginItems/Agent.app/Contents/MacOS/Agent")
+        let group = try #require(AppGrouper().group([main, agent], regularAppPids: [app.pid]).first)
+        store.show([group])
+        actions.request(.quit, on: group)
+        #expect(app.quitItself(within: 3))
+        #expect(!server.isStopped)
+    }
+
+    @Test func anAppPausedSinceTheLastReadingStillQuits() throws {
+        let app = try Sleeper.unbundledApp()
+        store.show([try editor([app.pid])])
+        let group = try #require(store.groups.first)
+        actions.request(.suspend, on: group)
+        actions.confirm()
+        #expect(app.isStopped)
+        #expect(!group.isSuspended)
+        actions.request(.quit, on: group)
+        #expect(app.quitItself(within: 3))
     }
 
     @Test func aRowStandsForTheProcessesItShows() throws {

@@ -448,4 +448,16 @@ private func ledger(idle: [pid_t: TimeInterval], networkMeasured: TimeInterval =
         #expect(report([quiet, busy], ledger: tracker.ledger).leftovers.isEmpty)
         #expect(report([quiet], ledger: tracker.ledger).leftovers.map(\.root.pid) == [100])
     }
+
+    // Herd reads 0% for a program root runs, such as top, unless its helper is on.
+    @MainActor @Test(arguments: [true, false]) func keepsAnOrphanWhoseHelperHerdCannotRead(measuresNetwork: Bool) {
+        var top = proc(101, ppid: 100, responsible: 999, name: "top")
+        top.isUnavailable = true
+        let groups = [group("runtime:Python", [(proc(100, ppid: 1, responsible: 999, name: "python3"), "watch.py")]), group("proc:top", [(top, "top")])]
+        let tracker = ProjectTracker()
+        for second in stride(from: 0.0, through: Self.hours, by: 5) {
+            tracker.record(groups, measuresNetwork: measuresNetwork, at: Date(timeIntervalSince1970: second))
+        }
+        #expect(report(groups, ledger: tracker.ledger).leftovers.isEmpty)
+    }
 }
