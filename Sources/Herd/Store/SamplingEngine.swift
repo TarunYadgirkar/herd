@@ -7,6 +7,7 @@ struct Frame: Sendable {
     let system: SystemSnapshot
     let groups: [AppGroup]
     let processCount: Int
+    var measuresNetwork = false
 }
 
 actor SamplingEngine {
@@ -87,7 +88,10 @@ actor SamplingEngine {
             ProcessEnergy.chargeGPU(gpuWatts: gpuWatts, across: &samples)
         }
         let groups = grouper.group(samples, regularAppPids: regularAppPids)
-        return Frame(date: Date(), elapsed: elapsedSinceLastTick(), system: system, groups: groups, processCount: samples.count)
+        return Frame(
+            date: Date(), elapsed: elapsedSinceLastTick(), system: system, groups: groups, processCount: samples.count,
+            measuresNetwork: !network.isEmpty && !localNetwork.isEmpty
+        )
     }
 
     // Runs from one set of process readings to the next, the time their rates are averaged over, so rate times elapsed is what

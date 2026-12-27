@@ -38,13 +38,18 @@ private func titled(_ samples: [ProcessSample]) -> [(ProcessSample, String)] {
 private let claude = group("bundle:claude", bundle: "/Applications/Claude.app", name: "Claude", [(proc(claudePid, ppid: 1, responsible: claudePid, name: "Claude"), "Claude")])
 
 // The pids here are made up, so nothing may ask macOS about them.
-private func report(_ groups: [AppGroup], ledger: ActivityLedger = ActivityLedger(), listening: Set<pid_t> = []) -> ProjectReport {
-    ProjectInsights.report(groups: [claude] + groups, ledger: ledger, selfPid: herdPid, isListening: listening.contains)
+private func report(
+    _ groups: [AppGroup], ledger: ActivityLedger = ActivityLedger(), listening: Set<pid_t> = [], online: @escaping (pid_t) -> Bool = { _ in false }
+) -> ProjectReport {
+    ProjectInsights.report(groups: [claude] + groups, ledger: ledger, selfPid: herdPid, isListening: listening.contains, hasNetworkSocket: online)
 }
 
-private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSince1970: 100_000)) -> ActivityLedger {
+private func ledger(idle: [pid_t: TimeInterval], networkMeasured: TimeInterval = .infinity) -> ActivityLedger {
+    let now = Date(timeIntervalSince1970: 100_000)
     let entries = Dictionary(uniqueKeysWithValues: idle.map { pid, seconds in
-        ("\(pid)@1", ActivityLedger.Entry(firstSeen: now.addingTimeInterval(-seconds - 1), lastActive: now.addingTimeInterval(-seconds)))
+        let lastActive = now.addingTimeInterval(-seconds)
+        let quietSince = now.addingTimeInterval(-min(seconds, networkMeasured))
+        return ("\(pid)@1", ActivityLedger.Entry(firstSeen: lastActive.addingTimeInterval(-1), lastActive: lastActive, quietSince: quietSince))
     })
     return ActivityLedger(date: now, entries: entries)
 }
@@ -112,14 +117,14 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
 @Suite struct IdleTrackingTests {
     @Test func measuresQuietTimeSinceLastActivityAndDropsExitedProcesses() {
         let start = Date(timeIntervalSince1970: 1_000)
-        let first = ActivityLedger().recording([proc(1, cpu: 5), proc(2), proc(3, net: 4_096)], at: start)
+        let first = ActivityLedger().recording([proc(1, cpu: 5), proc(2), proc(3, net: 4_096)], measuresNetwork: true, at: start)
         let later = stride(from: 5.0, through: 600, by: 5).reduce(first) { ledger, seconds in
-            ledger.recording([proc(1), proc(2), proc(3)], at: start.addingTimeInterval(seconds))
+            ledger.recording([proc(1), proc(2), proc(3)], measuresNetwork: true, at: start.addingTimeInterval(seconds))
         }
         #expect(later.idle("1@1") == 600)
         #expect(later.idle("2@1") == 600)
         #expect(later.idle("3@1") == 600)
-        let latest = later.recording([proc(1, cpu: 0.6), proc(4)], at: start.addingTimeInterval(605))
+        let latest = later.recording([proc(1, cpu: 0.6), proc(4)], measuresNetwork: true, at: start.addingTimeInterval(605))
         #expect(latest.idle("1@1") == 0)
         #expect(latest.idle("4@1") == 0)
         #expect(latest.idle("2@1") == nil)
@@ -128,12 +133,12 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
 
     @Test func sleepAndPausesAreNotIdleTime() {
         let start = Date(timeIntervalSince1970: 1_000)
-        var ledger = ActivityLedger().recording([proc(1, cpu: 5), proc(2)], at: start)
-        ledger = ledger.recording([proc(1), proc(2)], at: start.addingTimeInterval(5))
-        ledger = ledger.recording([proc(1), proc(2)], at: start.addingTimeInterval(8 * 3_600))
+        var ledger = ActivityLedger().recording([proc(1, cpu: 5), proc(2)], measuresNetwork: true, at: start)
+        ledger = ledger.recording([proc(1), proc(2)], measuresNetwork: true, at: start.addingTimeInterval(5))
+        ledger = ledger.recording([proc(1), proc(2)], measuresNetwork: true, at: start.addingTimeInterval(8 * 3_600))
         #expect(ledger.idle("1@1") == 5)
         #expect(ledger.idle("2@1") == 5)
-        ledger = ledger.recording([proc(1), proc(2)], at: start.addingTimeInterval(8 * 3_600 + 5))
+        ledger = ledger.recording([proc(1), proc(2)], measuresNetwork: true, at: start.addingTimeInterval(8 * 3_600 + 5))
         #expect(ledger.idle("1@1") == 10)
         #expect(ledger.idle("2@1") == 10)
     }
@@ -142,8 +147,26 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         let start = Date(timeIntervalSince1970: 1_000)
         var paused = proc(1)
         paused.isSuspended = true
-        let ledger = ActivityLedger().recording([proc(1)], at: start).recording([paused], at: start.addingTimeInterval(5))
+        let ledger = ActivityLedger().recording([proc(1)], measuresNetwork: true, at: start).recording([paused], measuresNetwork: true, at: start.addingTimeInterval(5))
         #expect(ledger.idle("1@1") == 0)
+    }
+
+    @Test func timeWithoutNetworkReadingsDoesNotProveIdleness() {
+        var ledger = ActivityLedger()
+        func record(from start: Double, through end: Double, measuresNetwork: Bool) {
+            for second in stride(from: start, through: end, by: 5) {
+                ledger = ledger.recording([proc(1)], measuresNetwork: measuresNetwork, at: Date(timeIntervalSince1970: second))
+            }
+        }
+        record(from: 0, through: 100, measuresNetwork: true)
+        #expect(ledger.idle("1@1") == 100)
+        #expect(ledger.provenIdle("1@1") == 100)
+        record(from: 105, through: 200, measuresNetwork: false)
+        #expect(ledger.idle("1@1") == 200)
+        #expect(ledger.provenIdle("1@1") == 0)
+        record(from: 205, through: 250, measuresNetwork: true)
+        #expect(ledger.idle("1@1") == 250)
+        #expect(ledger.provenIdle("1@1") == 50)
     }
 
     @Test func belowThresholdActivityStaysIdle() {
@@ -304,6 +327,29 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         #expect(leftovers([orphan], others: [tunnel], listening: [101]).isEmpty)
     }
 
+    // Light mode measures network use only while a window is open, so a job that only uploads looks idle.
+    @Test func keepsAnOrphanWhoseNetworkUseWasNotMeasured() {
+        let orphans = group("runtime:Node.js", titled([100, 200, 300].map { proc($0, ppid: 1, responsible: 999) }))
+        let curl = group("proc:curl", [(proc(201, ppid: 200, responsible: 999, name: "curl"), "curl")])
+        let idle = [100, 200, 201, 300].reduce(into: [pid_t: TimeInterval]()) { $0[$1] = Self.hours }
+        let offered = { (measured: TimeInterval) in
+            report([orphans, curl], ledger: ledger(idle: idle, networkMeasured: measured), online: [100, 201].contains).leftovers.map(\.root.pid)
+        }
+        #expect(offered(0) == [300])
+        #expect(offered(29 * 60) == [300])
+        #expect(offered(30 * 60) == [100, 200, 300])
+    }
+
+    @Test func looksForNetworkSocketsOnlyInWhatWouldBeOffered() {
+        let samples = [
+            proc(100), proc(200, ppid: 1, responsible: 999, ports: [3000]), proc(300, ppid: 1, responsible: 999), proc(400, ppid: 1, responsible: 999),
+        ]
+        var asked: [pid_t] = []
+        let quiet = ledger(idle: [100: Self.hours, 200: Self.hours, 300: 60, 400: Self.hours], networkMeasured: 0)
+        _ = report([group("runtime:Node.js", titled(samples))], ledger: quiet, online: { asked.append($0); return true })
+        #expect(asked == [400])
+    }
+
     private static let socketPath = FileManager.default.temporaryDirectory.appending(path: "herd-\(UUID().uuidString.prefix(8)).sock").path
     private static let udpPort = Int.random(in: 20_000..<49_000)
 
@@ -329,6 +375,7 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         }
         #expect(child.isRunning)
         #expect(isListening == expected)
+        #expect(ProcessIntrospection.hasNetworkSocket(child.processIdentifier) == !arguments.contains("-lU"))
     }
 
     // macOS makes a debugged process the child of its debugger, so a script debugged by its own child is also its own ancestor.
@@ -353,13 +400,23 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
     @Test func tellsAssistantsWhyACopyIsKept() throws {
         // Above the highest pid macOS hands out, because an assistant's report asks macOS about each orphan.
         let base: pid_t = 3_000_000
+        let client = Process()
+        client.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        client.arguments = ["-u", "127.0.0.1", "9"]
+        client.standardInput = Pipe()
+        try client.run()
+        defer { client.terminate() }
+        let connected = client.processIdentifier
+        while client.isRunning, !ProcessIntrospection.hasNetworkSocket(connected) { usleep(10_000) }
         let samples = [
             proc(base), proc(base + 1, start: Date(timeIntervalSince1970: 500)),
             proc(base + 2, ppid: 1, responsible: 999), proc(base + 3, ppid: 1, responsible: 999, ports: [3000]),
+            proc(connected, ppid: 1, responsible: 999),
         ]
-        let quiet: [pid_t: TimeInterval] = [base: Self.hours, base + 1: Self.hours, base + 2: 0, base + 3: Self.hours]
+        let quiet: [pid_t: TimeInterval] = [base: Self.hours, base + 1: Self.hours, base + 2: 0, base + 3: Self.hours, connected: Self.hours]
         let snapshot = MCPSnapshot(
-            system: SystemSnapshot(), groups: [claude, group("runtime:Node.js", titled(samples))], ledger: ledger(idle: quiet), processCount: 5
+            system: SystemSnapshot(), groups: [claude, group("runtime:Node.js", titled(samples))],
+            ledger: ledger(idle: quiet, networkMeasured: 0), processCount: 6
         )
         guard case .array(let sets)? = MCPReportTools.devProjects(snapshot)["duplicates"], case .array(let copies)? = sets.first?["copies"] else {
             Issue.record("no copies")
@@ -370,6 +427,7 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         #expect(reasons[Int(base + 1)] == "A session may still use it.")
         #expect(reasons[Int(base + 2)] == "The app that started it has quit, but it has not been idle for 30 minutes.")
         #expect(reasons[Int(base + 3)] == "It is waiting for connections, so something may still use it.")
+        #expect(reasons[Int(connected)] == "It has a network connection Herd wasn't measuring, so it may still be busy.")
         #expect(copies.allSatisfy { $0["safe_to_stop"] == false })
         #expect(try MCPActionTools.stopLeftovers(snapshot: snapshot)["message"]?.string == "Nothing is safe to stop right now.")
     }
@@ -385,7 +443,7 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         let busy = group("proc:ffmpeg", [(proc(101, ppid: 100, responsible: 999, name: "ffmpeg", cpu: 300), "ffmpeg")])
         let tracker = ProjectTracker()
         for second in stride(from: 0.0, through: Self.hours, by: 5) {
-            tracker.record([quiet, busy], at: Date(timeIntervalSince1970: second))
+            tracker.record([quiet, busy], measuresNetwork: true, at: Date(timeIntervalSince1970: second))
         }
         #expect(report([quiet, busy], ledger: tracker.ledger).leftovers.isEmpty)
         #expect(report([quiet], ledger: tracker.ledger).leftovers.map(\.root.pid) == [100])

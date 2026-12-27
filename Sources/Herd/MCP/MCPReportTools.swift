@@ -59,6 +59,7 @@ enum MCPReportTools {
         if copy.isProtected { return "Part of Herd or macOS, so it is never stopped." }
         if copy.isListening { return "It is waiting for connections, so something may still use it." }
         guard copy.hasLostItsSession else { return "A session may still use it." }
+        if copy.hasUnmeasuredConnection { return "It has a network connection Herd wasn't measuring, so it may still be busy." }
         return copy.isSafeToStop ? "The app that started it has quit." : "The app that started it has quit, but it has not been idle for 30 minutes."
     }
 

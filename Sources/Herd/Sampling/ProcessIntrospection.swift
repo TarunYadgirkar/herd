@@ -36,6 +36,10 @@ enum ProcessIntrospection {
         return udp.insi_lport != 0 && udp.insi_fport == 0 && Int32(bitPattern: udp.insi_flags) & INP_ANONPORT == 0
     }
 
+    static func hasNetworkSocket(_ pid: pid_t) -> Bool {
+        sockets(pid).contains { $0.soi_family == AF_INET || $0.soi_family == AF_INET6 }
+    }
+
     private static func sockets(_ pid: pid_t) -> some Sequence<socket_info> {
         openDescriptors(pid).lazy.compactMap { fd in
             guard fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return nil }
