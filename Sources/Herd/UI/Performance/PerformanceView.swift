@@ -27,7 +27,7 @@ struct PerformanceView: View {
         if store.hasFirstFrame {
             sectionView(PerformanceContext(
                 system: store.system,
-                window: store.archive.window(in: range),
+                window: store.windowArchive.window(in: range),
                 range: $range,
                 selection: $selection
             ))
@@ -39,12 +39,12 @@ struct PerformanceView: View {
     @ViewBuilder
     private func sectionView(_ context: PerformanceContext) -> some View {
         switch section {
-        case .cpu: CPUPerformanceView(context: context, cores: store.archive.corePoints(in: range))
+        case .cpu: CPUPerformanceView(context: context, cores: store.windowArchive.corePoints(in: range))
         case .memory: MemoryPerformanceView(context: context, groups: store.groups)
         case .gpu: GPUPerformanceView(context: context)
-        case .network: ThroughputPerformanceView(context: context, kind: .network, usage: store.archive.appUsageToday)
-        case .disk: ThroughputPerformanceView(context: context, kind: .disk, usage: store.archive.appUsageToday)
-        case .energy: EnergyPerformanceView(context: context, usage: store.archive.appUsageToday, otherHardware: store.archive.otherHardwareWattHoursToday)
+        case .network: ThroughputPerformanceView(context: context, kind: .network, usage: store.windowArchive.appUsageToday)
+        case .disk: ThroughputPerformanceView(context: context, kind: .disk, usage: store.windowArchive.appUsageToday)
+        case .energy: EnergyPerformanceView(context: context, usage: store.windowArchive.appUsageToday, otherHardware: store.windowArchive.otherHardwareWattHoursToday)
         case .sensors: SensorsPerformanceView(context: context)
         case .battery: BatteryPerformanceView(context: context)
         }

@@ -39,6 +39,20 @@ final class HistoryArchive {
         restore(now: Date())
     }
 
+    // A copy that stands still while the original keeps recording. It shares the original's storage until then.
+    init(copying other: HistoryArchive) {
+        directory = other.directory
+        raw = other.raw
+        minute = other.minute
+        hour = other.hour
+        cores = other.cores
+        ledger = other.ledger
+        ledgerDay = other.ledgerDay
+        wholeMacWattHours = other.wholeMacWattHours
+        revision = other.revision
+        savedRevision = other.revision
+    }
+
     private var fileURL: URL { directory.appending(path: Self.fileName, directoryHint: .notDirectory) }
 
     // `elapsed` is the awake time the frame's counters actually cover; `rateWindow` caps it for network,

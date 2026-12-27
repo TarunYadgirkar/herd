@@ -21,12 +21,12 @@ struct ProcessInfoView: View {
 extension MonitorStore {
     // liveProcess reads the unpublished frame, so touching groups is what makes a view redraw on every update.
     func observedProcess(id: String) -> ProcessSample? {
-        _ = groups
+        _ = liveGroups
         return liveProcess(id: id)
     }
 
     func groupName(containing id: String) -> String? {
-        groups.first { $0.processes.contains { $0.id == id } }?.name
+        liveGroups.first { $0.processes.contains { $0.id == id } }?.name
     }
 }
 

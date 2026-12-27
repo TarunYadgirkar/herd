@@ -190,8 +190,18 @@ final class ActionController {
     private func run(_ pending: PendingAction) {
         switch pending.target {
         case .group(let snapshot):
-            guard let current = store.liveGroup(id: snapshot.id) else {
+            let shown = Set(snapshot.processes.map(\.id))
+            let current = store.liveGroup(id: snapshot.id)
+            let survivors = current?.processes.map(\.sample).filter { shown.contains($0.id) } ?? []
+            guard let current, !survivors.isEmpty else {
                 show("\(snapshot.name) has already exited.")
+                return
+            }
+            // A paused window can be minutes old. An app still running acts as a whole, but anything started since in a project
+            // was never on the row, so it is left alone.
+            let isSameApp = current.bundlePath != nil && survivors.contains { $0.pid == snapshot.mainPid }
+            guard isSameApp || survivors.count == current.processes.count else {
+                show(ProcessActions.perform(pending.action, on: survivors).message(for: pending.action, name: snapshot.name))
                 return
             }
             guard ProcessActions.canAct(on: current, action: pending.action) else {

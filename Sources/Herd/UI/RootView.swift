@@ -61,7 +61,8 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) { ToastView(message: actions.toast) }
         .actionConfirmation(actions)
-        .background(WindowVisibilityReader { store.setSurface("main", visible: $0) })
+        // A window left paused would open again later on numbers from hours ago.
+        .background(WindowVisibilityReader(onChange: { store.setSurface("main", visible: $0) }, onClose: { store.isPaused = false }))
         .onChange(of: store.requestedSelection) { _, requested in
             if requested != nil { storedItem = SidebarItem.processes.rawValue }
         }
@@ -82,9 +83,11 @@ struct RootView: View {
         case .projects:
             ProjectsView()
                 .navigationTitle("Projects")
+                .navigationSubtitle(pausedNote)
         case .performance(let section):
             PerformanceView(section: section)
                 .navigationTitle(section.title)
+                .navigationSubtitle(pausedNote)
         case .history:
             AppHistoryView()
                 .navigationTitle("App History")
@@ -95,8 +98,11 @@ struct RootView: View {
             let device = store.system.deviceBatteries.first { $0.id == id }
             DeviceBatteryView(device: device)
                 .navigationTitle(device?.name ?? "Device")
+                .navigationSubtitle(pausedNote)
         }
     }
+
+    private var pausedNote: String { store.isPaused ? "Paused" : "" }
 }
 
 private struct Sidebar: View {

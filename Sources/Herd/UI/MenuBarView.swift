@@ -162,7 +162,7 @@ struct MenuBarView: View {
         VStack(spacing: 2) {
             if store.hasFirstFrame {
                 ForEach(topGroups) { group in
-                    let isClosed = store.group(id: group.id) == nil
+                    let isClosed = !store.liveGroups.contains { $0.id == group.id }
                     GroupRow(
                         group: group,
                         metric: metric,
@@ -187,14 +187,14 @@ struct MenuBarView: View {
     }
 
     private var rankedGroups: [AppGroup] {
-        Array(store.groups.sorted { metric.value($0.metrics) > metric.value($1.metrics) }.prefix(Self.rowLimit))
+        Array(store.liveGroups.sorted { metric.value($0.metrics) > metric.value($1.metrics) }.prefix(Self.rowLimit))
     }
 
     // Rows hold their places while the pointer is over the list, so the quit button can't land on a different app mid-click.
     // An app that has closed leaves its row empty until the pointer moves away.
     private var topGroups: [AppGroup] {
         guard let heldRows else { return rankedGroups }
-        return heldRows.map { store.group(id: $0.id) ?? $0 }
+        return heldRows.map { held in store.liveGroups.first { $0.id == held.id } ?? held }
     }
 
     private func openMain() {
@@ -269,9 +269,9 @@ private struct SystemStats: View {
     var body: some View {
         HStack(alignment: .top, spacing: Theme.groupSpacing) {
             StatColumn(title: "CPU") {
-                Text(Format.percent(store.system.cpuTotal * 100)).font(.displaySmall)
+                Text(Format.percent(store.liveSystem.cpuTotal * 100)).font(.displaySmall)
                 Sparkline(
-                    values: Array(store.systemHistory.cpu.values.suffix(Self.sparklineSamples)),
+                    values: Array(store.liveSystemHistory.cpu.values.suffix(Self.sparklineSamples)),
                     ceiling: 1,
                     capacity: Self.sparklineSamples
                 )
@@ -287,16 +287,16 @@ private struct SystemStats: View {
 
     @ViewBuilder
     private var memoryContent: some View {
-        Text(MenuBarFormat.gigabytes(store.system.memoryUsed))
+        Text(MenuBarFormat.gigabytes(store.liveSystem.memoryUsed))
             .font(.displaySmall)
             .lineLimit(1)
-        PressureGauge(used: store.system.memoryUsed, total: store.system.memoryTotal, pressure: store.system.pressure)
+        PressureGauge(used: store.liveSystem.memoryUsed, total: store.liveSystem.memoryTotal, pressure: store.liveSystem.pressure)
     }
 
     @ViewBuilder
     private var networkContent: some View {
-        RateLine(symbol: "arrow.down", color: Theme.netIn, label: "Download", rate: store.system.netInBps)
-        RateLine(symbol: "arrow.up", color: Theme.netOut, label: "Upload", rate: store.system.netOutBps)
+        RateLine(symbol: "arrow.down", color: Theme.netIn, label: "Download", rate: store.liveSystem.netInBps)
+        RateLine(symbol: "arrow.up", color: Theme.netOut, label: "Upload", rate: store.liveSystem.netOutBps)
     }
 }
 

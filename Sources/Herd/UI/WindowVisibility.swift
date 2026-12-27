@@ -3,19 +3,23 @@ import SwiftUI
 
 struct WindowVisibilityReader: NSViewRepresentable {
     let onChange: (Bool) -> Void
+    var onClose: () -> Void = {}
 
     func makeNSView(context: Context) -> VisibilityView {
         let view = VisibilityView()
         view.onChange = onChange
+        view.onClose = onClose
         return view
     }
 
     func updateNSView(_ nsView: VisibilityView, context: Context) {
         nsView.onChange = onChange
+        nsView.onClose = onClose
     }
 
     final class VisibilityView: NSView {
         var onChange: ((Bool) -> Void)?
+        var onClose: (() -> Void)?
         private var observers: [NSObjectProtocol] = []
 
         override func viewDidMoveToWindow() {
@@ -34,6 +38,7 @@ struct WindowVisibilityReader: NSViewRepresentable {
                         // Observers stay after a close: SwiftUI can reshow the same window, and only a later
                         // occlusion change reports it visible again. viewDidMoveToWindow removes them on teardown.
                         self?.onChange?(!isClosing && (window?.occlusionState.contains(.visible) ?? false))
+                        if isClosing { self?.onClose?() }
                     }
                 }
             }

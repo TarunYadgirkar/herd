@@ -63,10 +63,10 @@ extension MonitorStore {
     }
 
     // Publishes as it would with a window open, without starting the samplers an open window turns on.
-    func show(_ groups: [AppGroup], cpu: Double = 0, at date: Date = Date()) {
+    func show(_ groups: [AppGroup], cpu: Double = 0, at date: Date = Date(), forced: Bool = false) {
         var system = SystemSnapshot()
         system.cpuUser = cpu
-        apply(Frame(date: date, elapsed: 2, system: system, groups: groups, processCount: groups.reduce(0) { $0 + $1.processes.count }), recordsHistory: true)
+        apply(Frame(date: date, elapsed: 2, system: system, groups: groups, processCount: groups.reduce(0) { $0 + $1.processes.count }), recordsHistory: !forced)
         publishDetail()
     }
 }
