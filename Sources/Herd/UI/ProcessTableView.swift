@@ -269,7 +269,8 @@ private final class RowBoxes {
         func boxes(_ rows: [TableRowItem]) -> [RowBox] {
             rows.map { item in
                 // SwiftUI gives a row its triangle only when the row first appears, so one that gains children has to be a new row.
-                let id = item.children == nil ? item.id : item.id + "/children"
+                // No path can hold a NUL, so the new id is never another project's.
+                let id = item.children == nil ? item.id : item.id + "\u{0}"
                 let box = byID[id] ?? RowBox(id: id, item)
                 box.item = item
                 box.children = item.children.map(boxes)

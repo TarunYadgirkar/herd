@@ -134,4 +134,12 @@ private final class HostedTable {
         table.show([app(10)])
         #expect(try table.outline().numberOfRows == 1)
     }
+
+    @Test func aProjectWithAnotherInItsChildrenFolderKeepsItsRow() {
+        let table = HostedTable(isTree: false)
+        let shop = AppGroup.fixture("project:/Users/x/shop", project: "/Users/x/shop", [(.fixture(pid: 10), "server"), (.fixture(pid: 11), "worker")])
+        let nested = AppGroup.fixture("project:/Users/x/shop/children", project: "/Users/x/shop/children", [(.fixture(pid: 20), "server")])
+        table.show([shop, nested])
+        #expect(table.content.trendsDrawn == [shop.id, nested.id])
+    }
 }
