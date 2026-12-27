@@ -25,8 +25,9 @@ final class ProcessSampler {
         let comm: String
         let workingDirectory: String?
         let tracksPorts: Bool
+        let mayRenameUntil: Date
 
-        init(id: String, path: String, name: String, arguments: [String], responsiblePid: pid_t, comm: String, workingDirectory: String?, tracksPorts: Bool) {
+        init(id: String, path: String, name: String, arguments: [String], responsiblePid: pid_t, comm: String, workingDirectory: String?, tracksPorts: Bool, mayRenameUntil: Date) {
             self.id = id
             self.path = path
             self.name = name
@@ -35,6 +36,7 @@ final class ProcessSampler {
             self.comm = comm
             self.workingDirectory = workingDirectory
             self.tracksPorts = tracksPorts
+            self.mayRenameUntil = mayRenameUntil
         }
     }
 
@@ -87,6 +89,8 @@ final class ProcessSampler {
     private var ports: [ProcessKey: [UInt16]] = [:]
     private var tick = 0
     private static let portRefreshTicks = 5
+    private static let renameWindow: TimeInterval = 60
+    private static let npmNames: Set<String> = ["npm", "npx", "npm-cli.js", "npx-cli.js"]
     private static let nanosPerSecond = 1_000_000_000.0
     private static let kernelPid: pid_t = 0
     private static let systemPrefixes = ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/", "/usr/bin/", "/bin/"]
@@ -143,7 +147,7 @@ final class ProcessSampler {
         }
         readAt = DispatchTime.now().uptimeNanoseconds
         fillUnreadable(unreadable, of: kernelList, into: &readings)
-        let samples = buildSamples(kernelList, readings: readings, extras: extras)
+        let samples = buildSamples(kernelList, readings: readings, extras: extras, at: now.date)
         lastTick = now
         return samples
     }
@@ -177,7 +181,7 @@ final class ProcessSampler {
         return Reading(counters: counters, reported: nil, memory: usage.footprint, threads: Int(usage.threads), compressed: usage.compressed)
     }
 
-    private func buildSamples(_ kernelList: [KernelProcess], readings: [Reading?], extras: ProcessExtras) -> [ProcessSample] {
+    private func buildSamples(_ kernelList: [KernelProcess], readings: [Reading?], extras: ProcessExtras, at date: Date) -> [ProcessSample] {
         let keys = kernelList.map { ProcessKey(pid: $0.pid, start: $0.startTime) }
         let reaped = reapedChildCpu(current: Set(keys))
         var nextPrevious: [ProcessKey: Seen] = [:]
@@ -191,7 +195,7 @@ final class ProcessSampler {
         samples.reserveCapacity(kernelList.count)
         for (index, proc) in kernelList.enumerated() {
             let key = keys[index]
-            let info = staticCache[key].flatMap { $0.comm == proc.comm ? $0 : nil } ?? loadStaticInfo(proc)
+            let info = staticInfo(proc, cached: staticCache[key], at: date)
             nextCache[key] = info
             let reading = readings[index]
             let seen = previous[key]
@@ -339,6 +343,20 @@ final class ProcessSampler {
         return Int(info.pti_threadnum)
     }
 
+    // Node tools, npm above all, rename themselves while starting up, which changes neither their pid nor their comm.
+    private func staticInfo(_ proc: KernelProcess, cached: StaticInfo?, at date: Date) -> StaticInfo {
+        guard let cached, cached.comm == proc.comm else { return loadStaticInfo(proc) }
+        guard date < cached.mayRenameUntil else { return cached }
+        let fresh = loadStaticInfo(proc)
+        return fresh.arguments.isEmpty ? cached : fresh
+    }
+
+    // npm keeps its own name until it has fetched the package it was asked to run, however long that takes.
+    private static func mayRenameUntil(_ arguments: [String], startTime: Date) -> Date {
+        let isStartingNpm = arguments.contains { npmNames.contains(($0 as NSString).lastPathComponent) }
+        return isStartingNpm ? .distantFuture : startTime.addingTimeInterval(renameWindow)
+    }
+
     private func loadStaticInfo(_ proc: KernelProcess) -> StaticInfo {
         let path = ProcessIntrospection.executablePath(proc.pid)
         let arguments = ProcessIntrospection.arguments(proc.pid, buffer: &argumentBuffer)
@@ -353,7 +371,8 @@ final class ProcessSampler {
             responsiblePid: ProcessIntrospection.responsiblePid(proc.pid),
             comm: proc.comm,
             workingDirectory: isRuntime ? ProcessResources.workingDirectory(proc.pid) : nil,
-            tracksPorts: isRuntime || isUserTool
+            tracksPorts: isRuntime || isUserTool,
+            mayRenameUntil: isRuntime ? Self.mayRenameUntil(arguments, startTime: proc.startTime) : .distantPast
         )
     }
 }

@@ -110,6 +110,31 @@ import Testing
         #expect(charged < worker.cpuSeconds / 2)
     }
 
+    // npm starts as "node …/bin/npx", then calls itself npm, then names the package it runs, which can take a slow download.
+    @Test(arguments: [(age: 0.0, argument: "server"), (age: 3_600, argument: "npx")])
+    func followsAProcessThatRenamesItself(age: TimeInterval, argument: String) async throws {
+        var child: pid_t = 0
+        let started = Date().addingTimeInterval(-age)
+        let sampler = ProcessSampler { buffer in
+            KernelProcessList.all(reusing: &buffer).map {
+                guard $0.pid == child else { return $0 }
+                return KernelProcess(pid: child, ppid: $0.ppid, uid: $0.uid, comm: $0.comm, startTime: started, isStopped: $0.isStopped)
+            }
+        }
+        child = try spawnChild("/usr/bin/ruby", "-e", "sleep 1; $0 = 'npm exec demo'; sleep 60", argument)
+        defer {
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
+        }
+        var names: [String] = []
+        for _ in 0..<100 where names.last?.hasPrefix("npm exec demo") != true {
+            names.append(try #require(sampler.sample().first { $0.pid == child }?.arguments.first))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(names.first == "/usr/bin/ruby")
+        #expect(names.last?.hasPrefix("npm exec demo") == true)
+    }
+
     @Test func timeSpentWaitingForAReadingCountsTowardsItsRate() async throws {
         var stall: TimeInterval = 0
         let sampler = ProcessSampler { buffer in
