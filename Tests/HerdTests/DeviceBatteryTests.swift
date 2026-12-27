@@ -114,6 +114,17 @@ import Testing
         #expect(Set(store.devices(at: now).map(\.percent)) == [80, 60])
     }
 
+    @Test func aDeviceOnACableHidesOnlyItsOwnReport() {
+        let device = { (kind: DeviceBattery.Kind) in DeviceBattery(id: "\(kind)", name: "Tarun", kind: kind, cells: []) }
+        let hidden = { wired, reported in DeviceBatterySampler.unplugged([device(reported)], wired: [device(wired)]).isEmpty }
+        #expect(hidden(.phone, .phone))
+        #expect(!hidden(.phone, .watch))
+        #expect(!hidden(.phone, .tablet))
+        // An iPad whose report leaves out its kind is taken for a phone.
+        #expect(hidden(.tablet, .phone))
+        #expect(DeviceBatterySampler.unplugged([device(.phone)], wired: []) == [device(.phone)])
+    }
+
     @Test func refusesMoreDevicesThanTheLimit() {
         let store = ReportedBatteries()
         let now = Date(timeIntervalSince1970: 1_000)

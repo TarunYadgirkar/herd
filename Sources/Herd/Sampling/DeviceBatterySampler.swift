@@ -16,9 +16,13 @@ final class DeviceBatterySampler {
             phones.refresh()
         }
         let wired = phones.latest
-        // A phone on a cable is read directly, which is fresher than its last report.
-        let reported = ReportedBatteries.shared.devices().filter { report in !wired.contains { $0.name == report.name } }
-        return wired + reported + AccessoryBatteries.read()
+        return wired + Self.unplugged(ReportedBatteries.shared.devices(), wired: wired) + AccessoryBatteries.read()
+    }
+
+    // A phone on a cable is read directly, which is fresher than its last report.
+    // A report that leaves out its kind counts as a phone, so a phone's report is matched by name alone.
+    static func unplugged(_ reported: [DeviceBattery], wired: [DeviceBattery]) -> [DeviceBattery] {
+        reported.filter { report in !wired.contains { $0.name == report.name && (report.kind == .phone || report.kind == $0.kind) } }
     }
 }
 
