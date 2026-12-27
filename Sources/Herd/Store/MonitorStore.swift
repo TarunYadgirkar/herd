@@ -40,7 +40,7 @@ final class MonitorStore {
     private(set) var processCount = 0
     private(set) var hasFirstFrame = false
     private(set) var projectActivity = ActivityLedger()
-    let archive = HistoryArchive()
+    let archive: HistoryArchive
     @ObservationIgnored let alerts = AlertMonitor()
     @ObservationIgnored let dockGraph = DockTileGraph()
     @ObservationIgnored private let projectTracker = ProjectTracker()
@@ -70,7 +70,8 @@ final class MonitorStore {
     @ObservationIgnored private var workspaceObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var lastHistorySave = Date()
 
-    init() {
+    init(archive: HistoryArchive = HistoryArchive()) {
+        self.archive = archive
         let mode = UserDefaults.standard.string(forKey: PowerMode.key).flatMap(PowerMode.init) ?? PowerMode.standard
         powerMode = mode
         effort = mode.effort(onBattery: PowerSource.isOnBattery, lowPowerMode: PowerSource.isLowPowerMode)
@@ -232,7 +233,7 @@ final class MonitorStore {
     }
 
     // Forced frames cover a shorter window than the update interval, so they'd skew the evenly spaced history.
-    private func apply(_ frame: Frame, recordsHistory: Bool) {
+    func apply(_ frame: Frame, recordsHistory: Bool) {
         if hasFirstFrame {
             let elapsed = frame.elapsed ?? interval.rawValue
             let rateWindow = min(elapsed, interval.rawValue * Self.gapIntervals)

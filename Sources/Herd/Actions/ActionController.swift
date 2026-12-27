@@ -76,9 +76,12 @@ struct PendingAction: Identifiable {
         }
     }
 
+    private static let listedProcesses = 8
+
     private static func listing(_ items: [LabeledProcess], action: ProcessAction) -> String {
-        let lines = items.map { "\($0.label) (\($0.sample.pid))" }.joined(separator: "\n")
-        return "Herd will send \(action.title) to:\n\(lines)"
+        var lines = items.prefix(listedProcesses).map { "\($0.label) (\($0.sample.pid))" }
+        if items.count > listedProcesses { lines.append("and \(items.count - listedProcesses) more") }
+        return "Herd will send \(action.title) to:\n\(lines.joined(separator: "\n"))"
     }
 }
 
@@ -119,6 +122,25 @@ final class ActionController {
             return
         }
         ask(PendingAction(action: action, processes: allowed, title: title))
+    }
+
+    // A stack, or what a search left of a project, stands for only the processes it shows.
+    func request(_ action: ProcessAction, on row: TableRowItem) {
+        guard let part = row.part, !quitsAsApp(action, part, of: row.group) else {
+            request(action, on: row.group)
+            return
+        }
+        if part.count == 1 {
+            request(action, on: part[0].sample, groupName: row.group.name)
+        } else {
+            let items = part.map { LabeledProcess(sample: $0.sample, label: $0.title) }
+            request(action, on: items, title: "\(part.count) \(row.title) processes")
+        }
+    }
+
+    // An app's Quit command goes to its main process alone and lets it save first, which a signal doesn't.
+    private func quitsAsApp(_ action: ProcessAction, _ part: [GroupedProcess], of group: AppGroup) -> Bool {
+        action == .quit && part.contains { $0.sample.pid == group.mainPid } && ProcessActions.hasRunningApp(group)
     }
 
     func confirm() {
@@ -186,7 +208,7 @@ final class ActionController {
         case .processes(let items, let title):
             let current = items.compactMap { store.liveProcess(id: $0.sample.id) }
             guard !current.isEmpty else {
-                show("\(title) has already exited.")
+                show("\(title) already exited.")
                 return
             }
             show(ProcessActions.perform(pending.action, on: current).message(for: pending.action, name: title))

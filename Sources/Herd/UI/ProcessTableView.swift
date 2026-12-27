@@ -167,11 +167,7 @@ struct ProcessTableView: View, Equatable {
 
     private func quitSelection() {
         guard let id = selection, let row = resolve([id]).first else { return }
-        if row.quitsSingleProcess, let process = row.process {
-            actions.request(.quit, on: process.sample, groupName: row.group.name)
-        } else {
-            actions.request(.quit, on: row.group)
-        }
+        actions.request(.quit, on: row)
     }
 
     private func isOpen(_ id: String) -> Bool {
@@ -340,25 +336,29 @@ private struct RowMenu: View {
     var body: some View {
         if let row = rows.first {
             let group = row.group
-            Section(group.name) {
-                groupButton(.quit, title: "Quit \(group.name)", group)
-                    .keyboardShortcut(row.quitsSingleProcess ? nil : Self.quitShortcut)
-                groupButton(.forceQuit, title: "Force Quit \(group.name)", group)
-                if group.isSuspended {
-                    groupButton(.resume, title: "Resume", group)
-                } else {
-                    groupButton(.suspend, title: "Pause", group)
+            let part = row.part
+            if part == nil || row.role == .process {
+                Section(group.name) {
+                    groupButton(.quit, title: "Quit \(group.name)", group)
+                        .keyboardShortcut(part == nil ? Self.quitShortcut : nil)
+                    groupButton(.forceQuit, title: "Force Quit \(group.name)", group)
+                    if group.isSuspended {
+                        groupButton(.resume, title: "Resume", group)
+                    } else {
+                        groupButton(.suspend, title: "Pause", group)
+                    }
                 }
             }
-            if row.quitsSingleProcess, let process = row.process {
-                Section("This process (\(process.sample.pid))") {
-                    processButton(.quit, title: "Quit Process", process.sample, group: group)
+            if let part {
+                let noun = part.count == 1 ? "Process" : "Processes"
+                Section(part.count == 1 ? "This process (\(part[0].sample.pid))" : "These \(part.count) processes") {
+                    partButton(.quit, title: "Quit \(noun)", part, of: row)
                         .keyboardShortcut(Self.quitShortcut)
-                    processButton(.forceQuit, title: "Force Quit Process", process.sample, group: group)
-                    if process.sample.isSuspended {
-                        processButton(.resume, title: "Resume Process", process.sample, group: group)
+                    partButton(.forceQuit, title: "Force Quit \(noun)", part, of: row)
+                    if row.isSuspended {
+                        partButton(.resume, title: "Resume \(noun)", part, of: row)
                     } else {
-                        processButton(.suspend, title: "Pause Process", process.sample, group: group)
+                        partButton(.suspend, title: "Pause \(noun)", part, of: row)
                     }
                 }
             }
@@ -366,16 +366,22 @@ private struct RowMenu: View {
             if let target = infoTarget(row) {
                 Button("Get Info", systemImage: "info.circle") { openWindow(id: "process-info", value: target.id) }
             }
-            Button("Show in Finder", systemImage: "folder") { ProcessActions.revealInFinder(group) }
+            Button("Show in Finder", systemImage: "folder") { reveal(row) }
             Button("Copy Details", systemImage: "doc.on.doc") { copy(row) }
             Button("Search the Web for \(row.title)", systemImage: "magnifyingglass") { searchOnline(row.title) }
         }
     }
 
     private func infoTarget(_ row: TableRowItem) -> ProcessSample? {
-        if let process = row.process { return process.sample }
-        let members = row.group.processes
-        return (members.first { $0.sample.pid == row.group.mainPid } ?? members.first)?.sample
+        (row.members.first { $0.sample.pid == row.group.mainPid } ?? row.members.first)?.sample
+    }
+
+    private func reveal(_ row: TableRowItem) {
+        guard row.group.bundlePath == nil, let path = infoTarget(row)?.path, !path.isEmpty else {
+            ProcessActions.revealInFinder(row.group)
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     private func groupButton(_ action: ProcessAction, title: String, _ group: AppGroup) -> some View {
@@ -383,9 +389,9 @@ private struct RowMenu: View {
             .disabled(!ProcessActions.canAct(on: group, action: action))
     }
 
-    private func processButton(_ action: ProcessAction, title: String, _ sample: ProcessSample, group: AppGroup) -> some View {
-        Button(title) { actions.request(action, on: sample, groupName: group.name) }
-            .disabled(ProcessActions.isProtected(sample, for: action))
+    private func partButton(_ action: ProcessAction, title: String, _ part: [GroupedProcess], of row: TableRowItem) -> some View {
+        Button(title) { actions.request(action, on: row) }
+            .disabled(part.allSatisfy { ProcessActions.isProtected($0.sample, for: action) })
     }
 
     private func searchOnline(_ term: String) {
@@ -395,7 +401,7 @@ private struct RowMenu: View {
     }
 
     private func copy(_ row: TableRowItem) {
-        let lines = (row.process.map { [$0] } ?? row.group.processes).map { member in
+        let lines = row.members.map { member in
             "\(member.sample.pid)\t\(member.sample.path)\t\(member.sample.arguments.dropFirst().joined(separator: " "))"
         }
         NSPasteboard.general.clearContents()

@@ -15,6 +15,8 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
     let isSuspended: Bool
     var isUnavailable = false
     var lacksCounters = false
+    // Set when a search hides some of the group's processes.
+    var isNarrowed = false
     var badges = Badges()
     var children: [TableRowItem]?
 
@@ -73,8 +75,18 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
     var disk: Double { metrics.disk }
     var threads: Int { metrics.threads }
     var sortTitle: String { title.lowercased() }
-    var quitsSingleProcess: Bool { role == .process && process != nil && group.processes.count > 1 }
     var pid: pid_t? { process?.sample.pid }
+
+    // The processes the row shows when they are only part of its app or project, so an action can't reach the rest.
+    var part: [GroupedProcess]? {
+        switch role {
+        case .process: group.processes.count > 1 ? process.map { [$0] } : nil
+        case .group where !isNarrowed: nil
+        case .group, .cluster: (children ?? []).flatMap { $0.part ?? [] }
+        }
+    }
+
+    var members: [GroupedProcess] { part ?? process.map { [$0] } ?? group.processes }
 }
 
 extension MetricColumn {
@@ -140,6 +152,7 @@ enum TableRowBuilder {
             isSuspended: groupMatches ? group.isSuspended : members.allSatisfy(\.sample.isSuspended),
             isUnavailable: members.allSatisfy(\.sample.isUnavailable),
             lacksCounters: members.allSatisfy { !$0.sample.hasDetailedCounters },
+            isNarrowed: members.count < group.processes.count,
             badges: TableRowItem.Badges(members.map(\.sample)),
             children: children
         )
