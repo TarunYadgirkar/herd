@@ -162,6 +162,16 @@ private func temporaryDirectory() -> URL {
         }
     }
 
+    // The clock can be set back while Herd runs, by a little or a lot.
+    @MainActor @Test(arguments: [200.0, 7_200]) func historyIsSavedSoonAfterTheClockMovesBack(by seconds: TimeInterval) async throws {
+        let directory = temporaryDirectory()
+        let store = MonitorStore(archive: HistoryArchive(directory: directory))
+        for tick in 0..<2 { store.show([], at: Date().addingTimeInterval(Double(tick) * 5 - seconds)) }
+        let file = directory.appending(path: "history.json").path
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: file) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(FileManager.default.fileExists(atPath: file))
+    }
+
     @Test(arguments: [3.672676407695147e19, 1e300, .infinity, -.infinity, .nan, -1]) func anImpossibleTotalNeverCrashes(_ value: Double) {
         let app = AppUsage(
             id: "a", name: "a", cpuSeconds: value, energyWattHours: 1, energyImpactSum: 0, networkBytes: value, diskBytes: value,
