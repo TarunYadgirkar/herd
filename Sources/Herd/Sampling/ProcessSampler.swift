@@ -207,7 +207,7 @@ final class ProcessSampler {
             Self.apply(extras, to: &sample)
             if info.tracksPorts {
                 let known = refreshPorts ? nil : ports[key]
-                nextPorts[key] = known ?? ProcessResources.listeningPorts(proc.pid)
+                nextPorts[key] = known ?? ProcessResources.listeningPorts(proc.pid) ?? []
                 sample.listeningPorts = nextPorts[key] ?? []
             }
             samples.append(sample)
