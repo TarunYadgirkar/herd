@@ -412,6 +412,15 @@ private func spawnChild(_ command: String...) throws -> pid_t {
         #expect(try #require(local.rates()[getpid()]).outBps > 100_000)
     }
 
+    // nettop's readings pile up while Herd can't run, and then arrive all at once.
+    @Test func readingsThatArriveTogetherKeepTheirOwnInterval() {
+        let network = NetworkSampler(interval: 5)
+        for total in [0, 0, 500_000, 1_000_000] {
+            network.consumeLocked(Data(",bytes_in,bytes_out,\nupload.7,0,\(total),\n".utf8))
+        }
+        #expect(network.rates()[7]?.outBps == 100_000)
+    }
+
     // script can be stopped before nettop owns the terminal script made for it, and nettop never leaves a dead one.
     @Test func nettopDoesNotStartOnADeadTerminal() throws {
         var (script, terminal): (Int32, Int32) = (0, 0)
