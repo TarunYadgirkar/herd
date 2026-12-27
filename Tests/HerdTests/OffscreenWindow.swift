@@ -20,8 +20,14 @@ final class OffscreenWindow {
     }
 
     func settle() {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        Self.waitUntilDrawn()
         host.layoutSubtreeIfNeeded()
+    }
+
+    // SwiftUI redraws from the main run loop, so it is done once nothing has come up there for a moment.
+    static func waitUntilDrawn() {
+        let deadline = Date().addingTimeInterval(0.2)
+        while CFRunLoopRunInMode(.defaultMode, 0.02, true) == .handledSource, Date() < deadline {}
     }
 
     func move(to point: CGPoint) throws {

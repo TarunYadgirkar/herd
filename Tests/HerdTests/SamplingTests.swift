@@ -32,7 +32,7 @@ import Testing
     }
 }
 
-@Suite(.serialized) struct FirstSampleTests {
+@Suite struct FirstSampleTests {
     @Test func countsCPUOfAProcessOnTheFirstTickItIsSeen() async throws {
         let sampler = ProcessSampler()
         _ = sampler.sample()

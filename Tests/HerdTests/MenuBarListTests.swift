@@ -41,7 +41,7 @@ import Testing
         closeTopApp()
         let secondClickLanded = try clickQuit(0)
         #expect(!secondClickLanded)
-        #expect(!apps[1].exits(within: 0.3))
+        #expect(apps[1].wasLeftAlone())
     }
 
     @Test func theOtherRowsStayWhereTheyWere() throws {
