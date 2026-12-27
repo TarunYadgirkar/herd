@@ -14,7 +14,8 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
     let isApproximate: Bool
     let isSuspended: Bool
     var isUnavailable = false
-    var lacksCounters = false
+    var lacksPower = false
+    var lacksDisk = false
     // Set when a search hides some of the group's processes.
     var isNarrowed = false
     var badges = Badges()
@@ -59,7 +60,7 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
             title: title,
             subtitle: subtitle,
             count: count,
-            flags: [isApproximate, isSuspended, isUnavailable, lacksCounters],
+            flags: [isApproximate, isSuspended, isUnavailable, lacksPower, lacksDisk],
             values: MetricColumn.allCases.map { $0.displayed($0.value(metrics)) } + [Double(metrics.threads), MetricColumn.memory.displayed(inRAM)],
             badges: badges
         )
@@ -89,13 +90,20 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
     var members: [GroupedProcess] { part ?? process.map { [$0] } ?? group.processes }
 }
 
-extension AppGroup {
-    // Nil when Herd can't read the number for any of the processes: their samples hold a zero that only means "unknown".
-    func reading(_ column: MetricColumn) -> Double? {
-        let isUnknown = processes.allSatisfy {
-            $0.sample.isUnavailable || (!$0.sample.hasDetailedCounters && (column == .energy || column == .disk))
+extension ProcessSample {
+    // True when Herd can't read the number, so the sample's figure for it means nothing.
+    func lacks(_ column: MetricColumn) -> Bool {
+        switch column {
+        case .energy: isUnavailable || !(hasDetailedCounters || isPowerEstimated)
+        case .disk: isUnavailable || !hasDetailedCounters
+        default: isUnavailable
         }
-        return isUnknown ? nil : column.value(metrics)
+    }
+}
+
+extension AppGroup {
+    func reading(_ column: MetricColumn) -> Double? {
+        processes.allSatisfy { $0.sample.lacks(column) } ? nil : column.value(metrics)
     }
 }
 
@@ -161,7 +169,8 @@ enum TableRowBuilder {
             isApproximate: members.allSatisfy(\.sample.isApproximate),
             isSuspended: groupMatches ? group.isSuspended : members.allSatisfy(\.sample.isSuspended),
             isUnavailable: members.allSatisfy(\.sample.isUnavailable),
-            lacksCounters: members.allSatisfy { !$0.sample.hasDetailedCounters },
+            lacksPower: members.allSatisfy { $0.sample.lacks(.energy) },
+            lacksDisk: members.allSatisfy { $0.sample.lacks(.disk) },
             isNarrowed: members.count < group.processes.count,
             badges: TableRowItem.Badges(members.map(\.sample)),
             children: children
@@ -187,7 +196,8 @@ enum TableRowBuilder {
                 isApproximate: cluster.allSatisfy(\.sample.isApproximate),
                 isSuspended: cluster.allSatisfy(\.sample.isSuspended),
                 isUnavailable: cluster.allSatisfy(\.sample.isUnavailable),
-                lacksCounters: cluster.allSatisfy { !$0.sample.hasDetailedCounters },
+                lacksPower: cluster.allSatisfy { $0.sample.lacks(.energy) },
+                lacksDisk: cluster.allSatisfy { $0.sample.lacks(.disk) },
                 badges: TableRowItem.Badges(cluster.map(\.sample)),
                 children: cluster.map { processRow($0, group: group) }
             )
@@ -207,7 +217,8 @@ enum TableRowBuilder {
             isApproximate: member.sample.isApproximate,
             isSuspended: member.sample.isSuspended,
             isUnavailable: member.sample.isUnavailable,
-            lacksCounters: !member.sample.hasDetailedCounters,
+            lacksPower: member.sample.lacks(.energy),
+            lacksDisk: member.sample.lacks(.disk),
             badges: TableRowItem.Badges([member.sample]),
             children: nil
         )

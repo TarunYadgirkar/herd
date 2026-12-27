@@ -16,6 +16,8 @@ struct ProcessSample: Sendable, Identifiable, Hashable {
     // The part of memoryBytes squeezed by the compressor or swapped to disk; 0 when Herd couldn't read it.
     var compressedBytes: UInt64 = 0
     var energyWatts: Double
+    // Power worked out from CPU time, as on Intel Macs, is known even without counters.
+    var isPowerEstimated: Bool = false
     var diskReadBps: Double
     var diskWriteBps: Double
     var netInBps: Double

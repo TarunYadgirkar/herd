@@ -42,6 +42,30 @@ import Testing
         #expect(text.contains("Disk, 0 KB/s"))
     }
 
+    // Intel Macs have no power counters at all, so every process gets a share of the CPU's power by its CPU time.
+    @Test func powerWorkedOutFromCPUTimeIsShownEverywhere() throws {
+        var samples = [sample(), sample(pid: 901)]
+        ProcessEnergy.apportion(cpuWatts: 8, across: &samples)
+        #expect(panel(samples).contains("Power, 8.00 W"))
+        #expect(panel(samples).contains("Disk, Not available"))
+        let info = spoken(ProcessInfoView(processID: samples[0].id).frame(width: 480, height: 700), showing: samples)
+        #expect(info.contains("Power, 4.00 W = 4.00 W"))
+        let group = AppGroup.fixture("WindowServer", samples.map { ($0, $0.name) })
+        for row in TableRowBuilder.rows(for: [group], query: "") + TreeRowBuilder.rows(for: [group], query: "") {
+            #expect(!row.lacksPower)
+            #expect(row.lacksDisk)
+        }
+    }
+
+    // A share of the graphics chip's power is only part of what a process uses, so it doesn't stand in for the whole.
+    @Test func aGraphicsShareAloneDoesNotCountAsPower() {
+        var service = sample()
+        service.gpuPercent = 50
+        var samples = [service]
+        ProcessEnergy.chargeGPU(gpuWatts: 4, across: &samples)
+        #expect(panel(samples).contains("Power, Not available"))
+    }
+
     @Test func theDetailsPanelShowsNoNumbersForAProcessItCannotRead() {
         let text = panel([unreadable()])
         #expect(text.contains("CPU, Not available"))
@@ -70,8 +94,8 @@ import Testing
             let group = AppGroup.fixture("shop", project: "/Users/x/shop", samples.map { ($0, "worker") } + [(sample(pid: 950, hasCounters: true), "server")])
             return try #require(TableRowBuilder.rows(for: [group], query: "").first?.children?.first { $0.role == .cluster })
         }
-        #expect(try stack([sample(), sample(pid: 901)]).lacksCounters)
+        #expect(try stack([sample(), sample(pid: 901)]).lacksPower)
         #expect(try stack([unreadable(), unreadable(pid: 901)]).isUnavailable)
-        #expect(try !stack([sample(), sample(pid: 901, hasCounters: true)]).lacksCounters)
+        #expect(try !stack([sample(), sample(pid: 901, hasCounters: true)]).lacksPower)
     }
 }

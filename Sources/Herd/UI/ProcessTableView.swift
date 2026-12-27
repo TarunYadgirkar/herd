@@ -210,7 +210,11 @@ struct ProcessTableView: View, Equatable {
     }
 
     private func isUnavailable(_ row: TableRowItem, _ column: MetricColumn) -> Bool {
-        row.isUnavailable || (row.lacksCounters && (column == .energy || column == .disk))
+        switch column {
+        case .energy: row.lacksPower
+        case .disk: row.lacksDisk
+        default: row.isUnavailable
+        }
     }
 
     private func resolve(_ ids: Set<TableRowItem.ID>) -> [TableRowItem] {
