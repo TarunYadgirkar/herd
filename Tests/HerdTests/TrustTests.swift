@@ -225,6 +225,24 @@ private func makeProject(_ root: URL, marker: String) throws {
         #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[1].id], parent: { parents[$0] })?.pids == [79])
     }
 
+    // A launcher that never collects its finished jobs leaves them in the process list. Here that is sleep, which takes over from the shell.
+    @MainActor @Test func aFinishedJobItsLauncherNeverCollectedHasNothingToQuit() throws {
+        let launcher = Process()
+        let output = Pipe()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = ["-c", "/bin/sleep 30 & echo $!; exec /bin/sleep 30"]
+        launcher.standardOutput = output
+        try launcher.run()
+        defer { launcher.terminate() }
+        let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let job = try running(#require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines))), name: "sleep")
+        kill(job.pid, SIGKILL)
+        usleep(200_000)
+        try #require(KernelProcessList.process(job.pid) != nil)
+        let target = try #require(AlertAction.quitTarget(in: scripts([job]), processIDs: [job.id]))
+        #expect(ProcessActions.perform(.quit, on: target).succeeded == 0)
+    }
+
     @Test func alertsFromBeforeProcessesWereRememberedQuitNothing() {
         let process = sample(pid: 78, name: "python3", path: "/usr/bin/python3", arguments: ["python3", "job.py"], cwd: nil)
         #expect(AlertAction.quitTarget(in: scripts([process]), processIDs: []) == nil)

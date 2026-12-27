@@ -61,6 +61,21 @@ import Testing
         #expect(server.wasLeftAlone())
     }
 
+    // The first worker ended before the newest reading, the way it does behind a paused window. The second ends after it.
+    @Test func actingOnAStackSaysHowManyProcessesWereReached() throws {
+        let extra = try Sleeper()
+        let shown = AppGroup.fixture("shop", project: "/Users/x/shop", project.processes.map { ($0.sample, $0.title) } + [(try extra.sample(), "jest")])
+        store.show([shown])
+        let stack = try #require(TableRowBuilder.rows(for: [shown], query: "").first?.children?.first { $0.role == .cluster })
+        #expect(stack.count == 3)
+        workers.forEach { kill($0.pid, SIGKILL) }
+        #expect(workers.allSatisfy { $0.exits(within: 2) })
+        store.show([.fixture("shop", project: "/Users/x/shop", shown.processes.filter { $0.sample.pid != workers[0].pid }.map { ($0.sample, $0.title) })])
+        actions.request(.quit, on: stack)
+        #expect(actions.toast == "Asked 1 jest process to quit")
+        #expect(extra.exits(within: 2))
+    }
+
     @Test func pausingAStackPausesOnlyTheStack() throws {
         actions.request(.suspend, on: try stack())
         actions.confirm()

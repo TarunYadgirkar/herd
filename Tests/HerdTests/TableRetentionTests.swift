@@ -125,4 +125,13 @@ private final class HostedTable {
         table.show(apps)
         #expect(try table.outline().numberOfRows == 2)
     }
+    @Test func aGroupThatGainsAProcessCanBeOpened() throws {
+        let table = HostedTable(isTree: false)
+        table.show([app(10)])
+        table.show([app(10, processes: 2)])
+        try table.open(row: 0)
+        #expect(try table.outline().numberOfRows == 3)
+        table.show([app(10)])
+        #expect(try table.outline().numberOfRows == 1)
+    }
 }

@@ -147,6 +147,16 @@ private final class FakeKeychain: @unchecked Sendable {
         #expect(fake.items == ["sharing-key": key, "remote.mini": key])
     }
 
+    @MainActor @Test func aPastedKeyThatCannotBeSavedIsReported() {
+        let monitor = RemoteMonitor(keychain: fake.keychain)
+        #expect(monitor.setKey("first", for: "mini"))
+        fake.writeError = errSecAuthFailed
+        #expect(!monitor.setKey("second", for: "mini"))
+        #expect(!monitor.setKey("first", for: "studio"))
+        #expect(!monitor.hasKey(for: "studio"))
+        #expect(fake.items == ["remote.mini": "first"])
+    }
+
     @Test func aPastedKeyReplacesTheOldOne() {
         #expect(RemoteKey.saveRemote("first", host: "mini", in: fake.keychain))
         #expect(RemoteKey.saveRemote("second", host: "mini", in: fake.keychain))

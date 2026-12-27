@@ -76,12 +76,12 @@ struct ProcessTableView: View, Equatable {
             } rows: {
                 ForEach(rowBoxes.updated(with: rows)) { row in
                     if let children = row.children {
-                        let isOpen = Self.expansion(row.id, toggled: toggled, isSearching: isSearching)
+                        let isOpen = Self.expansion(row.item.id, toggled: toggled, isSearching: isSearching)
                         DisclosureTableRow(row.item, isExpanded: isOpen) {
                             if isOpen.wrappedValue {
                                 ForEach(children) { child in
                                     if let grandchildren = child.children {
-                                        let isOpen = Self.expansion(child.id, toggled: toggled, isSearching: isSearching)
+                                        let isOpen = Self.expansion(child.item.id, toggled: toggled, isSearching: isSearching)
                                         DisclosureTableRow(child.item, isExpanded: isOpen) {
                                             if isOpen.wrappedValue {
                                                 ForEach(grandchildren) { TableRow($0.item) }
@@ -254,8 +254,8 @@ private final class RowBox: Identifiable {
     fileprivate(set) var item: TableRowItem
     fileprivate(set) var children: [RowBox]?
 
-    init(_ item: TableRowItem) {
-        id = item.id
+    init(id: String, _ item: TableRowItem) {
+        self.id = id
         self.item = item
     }
 }
@@ -268,10 +268,12 @@ private final class RowBoxes {
         var current: [String: RowBox] = [:]
         func boxes(_ rows: [TableRowItem]) -> [RowBox] {
             rows.map { item in
-                let box = byID[item.id] ?? RowBox(item)
+                // SwiftUI gives a row its triangle only when the row first appears, so one that gains children has to be a new row.
+                let id = item.children == nil ? item.id : item.id + "/children"
+                let box = byID[id] ?? RowBox(id: id, item)
                 box.item = item
                 box.children = item.children.map(boxes)
-                current[item.id] = box
+                current[id] = box
                 return box
             }
         }

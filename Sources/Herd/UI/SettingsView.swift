@@ -213,7 +213,7 @@ private struct RemoteSettings: View {
                 }
             } footer: {
                 SettingsFooter(isKeyRefused
-                    ? "Herd couldn't open its key in the Keychain. Try again and choose Always Allow."
+                    ? "Herd couldn't open its key in the Keychain. Press Copy key and choose Always Allow."
                     : "Paste this key into Herd on each Mac that watches this one.")
             }
             Section {

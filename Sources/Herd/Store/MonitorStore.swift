@@ -15,6 +15,8 @@ enum UpdateInterval: Double, CaseIterable, Identifiable {
         case .relaxed: "Every 5 seconds"
         }
     }
+
+    var historySamples: Int { min(Int(Series.window / rawValue), Series.capacity) }
 }
 
 @MainActor
@@ -40,6 +42,7 @@ final class MonitorStore {
         let systemHistory: SystemHistory
         let groupHistories: [String: GroupHistory]
         let archive: HistoryArchive
+        let interval: UpdateInterval
     }
 
     private(set) var headline = Headline()
@@ -143,9 +146,7 @@ final class MonitorStore {
         Task { await refresh(force: true) }
     }
 
-    var historySamples: Int {
-        min(Int(Series.window / interval.rawValue), Series.capacity)
-    }
+    var historySamples: Int { interval.historySamples }
 
     // Actions must target what is running now, even while per-app publishing is paused because no window is visible.
     func liveGroup(id: String) -> AppGroup? {
@@ -171,13 +172,14 @@ final class MonitorStore {
     var projectActivity: ActivityLedger { paused?.projectActivity ?? liveProjectActivity }
     var systemHistory: SystemHistory { paused?.systemHistory ?? liveSystemHistory }
     var windowArchive: HistoryArchive { paused?.archive ?? archive }
+    var windowInterval: UpdateInterval { paused?.interval ?? interval }
 
     private func pauseWindow() {
         // Rows wait while something covers the window, and would otherwise be older than the numbers above them.
         publishDetail()
         paused = PausedWindow(
             groups: liveGroups, system: liveSystem, projectActivity: liveProjectActivity, systemHistory: recordedSystem,
-            groupHistories: groupHistories, archive: HistoryArchive(copying: archive)
+            groupHistories: groupHistories, archive: HistoryArchive(copying: archive), interval: interval
         )
     }
 

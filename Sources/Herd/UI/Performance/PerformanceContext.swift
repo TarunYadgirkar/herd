@@ -45,5 +45,5 @@ struct PerformanceContext {
 enum PerformanceCopy {
     static let collecting = "Collecting…"
     static let unavailable = "Unavailable"
-    static let lightModeTraffic = "Light mode in Settings counts app traffic only while a Herd window is showing"
+    static let lightModeTraffic = "When Herd's Mode is Light, app traffic is counted only while a Herd window is showing"
 }

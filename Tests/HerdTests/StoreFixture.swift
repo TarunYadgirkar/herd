@@ -78,6 +78,13 @@ extension MonitorStore {
         MonitorStore(archive: HistoryArchive(directory: FileManager.default.temporaryDirectory.appending(path: "herd-\(UUID().uuidString)")))
     }
 
+    // The mode is saved for the next store, so it is put back before another test makes one.
+    func use(_ mode: PowerMode) {
+        let saved = UserDefaults.standard.string(forKey: PowerMode.key)
+        powerMode = mode
+        UserDefaults.standard.set(saved, forKey: PowerMode.key)
+    }
+
     // Publishes as it would with a window open, without starting the samplers an open window turns on.
     func show(_ groups: [AppGroup], cpu: Double = 0, at date: Date = Date(), forced: Bool = false) {
         var system = SystemSnapshot()

@@ -105,6 +105,8 @@ private struct ThroughputTodayCard: View {
     let kind: ThroughputKind
     let usage: [AppUsage]
 
+    @Environment(MonitorStore.self) private var store
+
     private static let rowLimit = 10
     private static let barHeight: CGFloat = 6
     private static let barWidth: CGFloat = 160
@@ -112,7 +114,7 @@ private struct ThroughputTodayCard: View {
     var body: some View {
         let rows = usage.filter { kind.usage($0) > 0 }.sorted { kind.usage($0) > kind.usage($1) }.prefix(Self.rowLimit)
         PerformanceCard(title: "Today by app") {
-            if kind == .network {
+            if kind == .network, store.powerMode != .precise {
                 Text(PerformanceCopy.lightModeTraffic)
                     .font(.captionText)
                     .foregroundStyle(.secondary)

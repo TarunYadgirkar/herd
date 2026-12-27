@@ -31,7 +31,7 @@ struct ChartSeries: Identifiable {
 
     var hasData: Bool { values.lazy.compactMap { $0 }.prefix(2).count == 2 }
     var latest: Double? { values.last { $0 != nil } ?? nil }
-    var peak: Double? { recordedPeak ?? values.compactMap { $0 }.max() }
+    var peak: Double? { (values + [recordedPeak]).compactMap { $0 }.max() }
 
     // Each contiguous run gets its own series key, so Swift Charts breaks the line across gaps instead of bridging them.
     func plotPoints(dates: [Date], segments: [Int]) -> [PlotPoint] {
@@ -85,6 +85,7 @@ struct ChartLayer {
     let name: String
     let color: Color
     let values: [Double]
+    var recordedPeak: Double?
 }
 
 extension ChartSeries {
@@ -95,7 +96,7 @@ extension ChartSeries {
             running = zip(running, layer.values).map(+)
             return ChartSeries(
                 name: layer.name, color: layer.color, values: layer.values.map { $0 },
-                baseline: base, fill: .solid(opacity: opacity), lineWidth: 0
+                baseline: base, fill: .solid(opacity: opacity), lineWidth: 0, recordedPeak: layer.recordedPeak
             )
         }
     }

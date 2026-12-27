@@ -17,7 +17,7 @@ struct HerdApp: App {
                 .environment(store)
                 .environment(actions)
                 .environment(AppDelegate.remote)
-                .environment(\.historySamples, store.historySamples)
+                .environment(\.historySamples, store.windowInterval.historySamples)
                 .frame(minWidth: 960, minHeight: 540)
                 .task { store.start() }
         }
@@ -120,8 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             case AlertAction.quit:
                 // When nothing the alert was about is left, Herd opens on what is running there now instead of stopping it.
                 guard let group = Self.store.liveGroup(id: groupID),
-                      let target = AlertAction.quitTarget(in: group, processIDs: processIDs) else { fallthrough }
-                _ = ProcessActions.perform(.quit, on: target)
+                      let target = AlertAction.quitTarget(in: group, processIDs: processIDs),
+                      ProcessActions.perform(.quit, on: target).succeeded > 0 else { fallthrough }
             default:
                 Self.store.requestedSelection = groupID
                 MainWindowOpener.open()

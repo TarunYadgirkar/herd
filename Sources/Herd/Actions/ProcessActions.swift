@@ -84,7 +84,7 @@ enum ProcessActions {
     // A sample can be minutes old while updates are paused, and macOS hands a finished process's pid to a new one.
     // Signalling by pid alone could then hit a stranger, so the process must still have the start time Herd saw.
     static func isStillRunning(_ sample: ProcessSample, kernel: KernelProcess?) -> Bool {
-        guard let kernel, kernel.pid == sample.pid else { return false }
+        guard let kernel, kernel.pid == sample.pid, !kernel.isZombie else { return false }
         guard let start = sample.startTime else { return true }
         return abs(kernel.startTime.timeIntervalSince(start)) < startTolerance
     }

@@ -197,6 +197,19 @@ private func temporaryDirectory() -> URL {
         #expect(context.peak(\.gpu) == 1)
     }
 
+    @MainActor @Test(arguments: HistoryRange.allCases) func theCPUChartSpeaksItsHighestSample(range: HistoryRange) {
+        let archive = archiveWithBurst(in: temporaryDirectory())
+        let view = VStack { CPUPerformanceView(context: context(archive, range), cores: []) }.frame(width: 900)
+        let chart = OffscreenWindow(view).spokenText.first { $0.contains("over the last") } ?? ""
+        #expect(chart.contains("peak 25%. Kernel"))
+        #expect(chart.contains("peak 50% over the last"))
+    }
+
+    // Programs and Kernel are saved from the busiest sample, where one of them can be lower than its own average.
+    @Test func aPeakIsNeverBelowTheAverages() {
+        #expect(ChartSeries(name: "Programs", color: .red, values: [0.4, nil, 0.1], recordedPeak: 0.2).peak == 0.4)
+    }
+
     @MainActor @Test func theHistoryToolReportsTheHighestSample() throws {
         let archive = archiveWithBurst(in: temporaryDirectory())
         for range in HistoryRange.allCases {
