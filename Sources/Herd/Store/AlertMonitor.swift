@@ -29,6 +29,22 @@ enum AlertAction {
     static let quit = "herd.quit"
     static let ignore = "herd.ignore"
     static let groupKey = "groupID"
+    static let processesKey = "processIDs"
+
+    // A new run in the same project or script group gets the same group ID, so an alert also names its processes.
+    // A process ID here is the pid with its start time, so a reused pid doesn't match.
+    static func userInfo(for group: AppGroup) -> [String: Any] {
+        [groupKey: group.id, processesKey: group.processes.map(\.id)]
+    }
+
+    // The part of the group the alert was about, or nil if none of it is still running.
+    static func quitTarget(in group: AppGroup, processIDs: [String]) -> AppGroup? {
+        let target = AppGroup(
+            id: group.id, name: group.name, kind: group.kind, bundlePath: group.bundlePath, runtime: group.runtime, mainPid: group.mainPid,
+            processes: group.processes.filter { processIDs.contains($0.id) }, metrics: group.metrics, project: group.project
+        )
+        return ProcessActions.canAct(on: target) ? target : nil
+    }
 }
 
 // One alert Herd raised, kept so assistants and scripts can ask what Herd has warned about.
@@ -224,7 +240,7 @@ final class AlertMonitor {
         content.sound = .default
         if let group, ProcessActions.canAct(on: group), group.isSafeQuitTarget {
             content.categoryIdentifier = AlertAction.category
-            content.userInfo = [AlertAction.groupKey: group.id]
+            content.userInfo = AlertAction.userInfo(for: group)
         }
         Self.log.notice("posting alert \(key): \(title)")
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil)) { error in

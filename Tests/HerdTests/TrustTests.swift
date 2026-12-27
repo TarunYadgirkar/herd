@@ -131,6 +131,64 @@ private func makeProject(_ root: URL, marker: String) throws {
     }
 }
 
+@Suite(.serialized) struct AlertQuitTests {
+    private func startSleep() throws -> (child: Process, sample: ProcessSample) {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        let pid = child.processIdentifier
+        let started = try #require(KernelProcessList.process(pid)).startTime
+        return (child, sample(pid: pid, name: "sleep", path: "/bin/sleep", arguments: ["sleep", "30"], cwd: nil, startTime: started))
+    }
+
+    private func scripts(_ samples: [ProcessSample], project: String? = nil) -> AppGroup {
+        AppGroup(
+            id: project.map { "project:\($0)" } ?? "runtime:Python|com.apple.Terminal", name: "Python (via Terminal)", kind: .background, bundlePath: nil,
+            runtime: .python, mainPid: nil, processes: samples.map { GroupedProcess(sample: $0, title: "job.py", subtitle: nil) },
+            metrics: Metrics(), project: project
+        )
+    }
+
+    private func processIDs(rememberedFor group: AppGroup) -> [String] {
+        AlertAction.userInfo(for: group)["processIDs"] as? [String] ?? []
+    }
+
+    @MainActor @Test func quittingFromAnOldAlertSparesANewRunInTheSameGroup() throws {
+        let first = try startSleep()
+        let alerted = processIDs(rememberedFor: scripts([first.sample]))
+        first.child.terminate()
+        first.child.waitUntilExit()
+        let second = try startSleep()
+        defer { second.child.terminate() }
+        if let target = AlertAction.quitTarget(in: scripts([second.sample]), processIDs: alerted) {
+            _ = ProcessActions.perform(.quit, on: target)
+        }
+        usleep(200_000)
+        #expect(second.child.isRunning)
+    }
+
+    @MainActor @Test func quittingStopsOnlyTheProcessesTheAlertWasAbout() throws {
+        let first = try startSleep()
+        let second = try startSleep()
+        defer { [first, second].forEach { $0.child.terminate() } }
+        for project in [nil, "/Users/x/code/app"] as [String?] {
+            let alerted = processIDs(rememberedFor: scripts([first.sample], project: project))
+            let target = try #require(AlertAction.quitTarget(in: scripts([first.sample, second.sample], project: project), processIDs: alerted))
+            #expect(target.pids == [first.sample.pid])
+        }
+        let target = try #require(AlertAction.quitTarget(in: scripts([first.sample]), processIDs: [first.sample.id]))
+        #expect(ProcessActions.perform(.quit, on: target).succeeded == 1)
+        first.child.waitUntilExit()
+        #expect(second.child.isRunning)
+    }
+
+    @Test func alertsFromBeforeProcessesWereRememberedQuitNothing() {
+        let process = sample(pid: 78, name: "python3", path: "/usr/bin/python3", arguments: ["python3", "job.py"], cwd: nil)
+        #expect(AlertAction.quitTarget(in: scripts([process]), processIDs: []) == nil)
+    }
+}
+
 @Suite(.serialized) struct AlertDecisionTests {
     private func frame(at seconds: TimeInterval, cpu: Double, groupID: String = "bundle:com.example.runaway") -> Frame {
         var process = sample(pid: 77, name: "runaway", path: "/Applications/Runaway.app/Contents/MacOS/runaway", arguments: ["runaway"], cwd: nil)
