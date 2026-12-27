@@ -14,24 +14,27 @@ enum RemoteKey {
     private static let scheme = "bearer "
     private static let lock = NSLock()
 
-    static func own() -> String? {
+    // Only a key that was never made may be created. One that can't be read, such as after Deny on a Keychain prompt,
+    // is still the key the owner's other devices use.
+    static func own(in keychain: Keychain = Keychain()) -> String? {
         lock.withLock {
-            if let key = Keychain.read(ownAccount) { return key }
+            let (saved, status) = keychain.read(ownAccount)
+            guard status == errSecItemNotFound else { return saved }
             let key = generate()
-            return Keychain.save(key, account: ownAccount) ? key : nil
+            return keychain.add(key, account: ownAccount) ? key : nil
         }
     }
 
-    static func reset() {
-        lock.withLock { Keychain.delete(ownAccount) }
+    static func reset(in keychain: Keychain = Keychain()) -> Bool {
+        lock.withLock { keychain.save(generate(), account: ownAccount) }
     }
 
-    static func remote(host: String) -> String? {
-        Keychain.read(remoteAccount(host))
+    static func remote(host: String, in keychain: Keychain = Keychain()) -> String? {
+        keychain.read(remoteAccount(host)).value
     }
 
-    static func saveRemote(_ key: String, host: String) -> Bool {
-        Keychain.save(key, account: remoteAccount(host))
+    static func saveRemote(_ key: String, host: String, in keychain: Keychain = Keychain()) -> Bool {
+        keychain.save(key, account: remoteAccount(host))
     }
 
     // Keys are pasted by hand: a stray line break would end the Authorization header early, and a stray keystroke must not replace a saved key.
@@ -77,33 +80,42 @@ enum RemoteKey {
     private static func remoteAccount(_ host: String) -> String { "remote.\(host)" }
 }
 
-private enum Keychain {
+struct Keychain: Sendable {
     private static let service = "com.tarunyadgirkar.herd"
     private static let log = Logger(subsystem: service, category: "keychain")
 
-    private static func query(_ account: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
+    var copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = { SecItemCopyMatching($0, $1) }
+    var addItem: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = { SecItemAdd($0, $1) }
+    var updateItem: @Sendable (CFDictionary, CFDictionary) -> OSStatus = { SecItemUpdate($0, $1) }
+
+    private func query(_ account: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: Self.service, kSecAttrAccount: account]
     }
 
-    static func read(_ account: String) -> String? {
+    func read(_ account: String) -> (value: String?, status: OSStatus) {
         var item: CFTypeRef?
         let query = query(account).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = copyMatching(query as CFDictionary, &item)
+        if status != errSecSuccess && status != errSecItemNotFound { Self.log.error("Reading a key from the Keychain failed: \(status)") }
+        return ((item as? Data).flatMap { String(data: $0, encoding: .utf8) }, status)
     }
 
-    static func save(_ value: String, account: String) -> Bool {
-        delete(account)
+    // Changed in place, because deleting the old key first would lose it if the new one can't be added.
+    func save(_ value: String, account: String) -> Bool {
+        let status = updateItem(query(account) as CFDictionary, [kSecValueData: Data(value.utf8)] as CFDictionary)
+        return status == errSecItemNotFound ? add(value, account: account) : isSaved(status)
+    }
+
+    func add(_ value: String, account: String) -> Bool {
         let attributes = query(account).merging([
             kSecValueData: Data(value.utf8),
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]) { $1 }
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        if status != errSecSuccess { log.error("Saving a key to the Keychain failed: \(status)") }
-        return status == errSecSuccess
+        return isSaved(addItem(attributes as CFDictionary, nil))
     }
 
-    static func delete(_ account: String) {
-        SecItemDelete(query(account) as CFDictionary)
+    private func isSaved(_ status: OSStatus) -> Bool {
+        if status != errSecSuccess { Self.log.error("Saving a key to the Keychain failed: \(status)") }
+        return status == errSecSuccess
     }
 }
