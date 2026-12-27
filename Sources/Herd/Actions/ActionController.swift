@@ -12,6 +12,8 @@ struct PendingAction: Identifiable {
     let target: Target
     // Set when the group came from a paused window, which can be minutes old.
     var isFromPausedWindow = false
+    // Set for a stack, whose processes are counted again once the action has reached them.
+    var stackName: String?
 
     init(action: ProcessAction, group: AppGroup, isFromPausedWindow: Bool = false) {
         self.action = action
@@ -24,9 +26,10 @@ struct PendingAction: Identifiable {
         target = .process(process, groupName: groupName)
     }
 
-    init(action: ProcessAction, processes: [LabeledProcess], title: String) {
+    init(action: ProcessAction, processes: [LabeledProcess], title: String, stackName: String? = nil) {
         self.action = action
         target = .processes(processes, title: title)
+        self.stackName = stackName
     }
 
     var id: String {
@@ -118,13 +121,13 @@ final class ActionController {
         ask(PendingAction(action: action, process: sample, groupName: groupName))
     }
 
-    func request(_ action: ProcessAction, on items: [LabeledProcess], title: String, confirmsQuit: Bool = false) {
+    func request(_ action: ProcessAction, on items: [LabeledProcess], title: String, stackName: String? = nil, confirmsQuit: Bool = false) {
         let allowed = items.filter { !ProcessActions.isProtected($0.sample, for: action) }
         guard !allowed.isEmpty else {
             show("\(title) keeps macOS running, so Herd won't \(action.title.lowercased()) it.")
             return
         }
-        ask(PendingAction(action: action, processes: allowed, title: title), confirmsQuit: confirmsQuit)
+        ask(PendingAction(action: action, processes: allowed, title: title, stackName: stackName), confirmsQuit: confirmsQuit)
     }
 
     // A stack, or what a search left of a project, stands for only the processes it shows.
@@ -138,7 +141,8 @@ final class ActionController {
         } else {
             let items = part.map { LabeledProcess(sample: $0.sample, label: $0.title) }
             // In a group that mixes unrelated work, several processes can belong to different open sessions.
-            request(action, on: items, title: "\(part.count) \(row.title) processes", confirmsQuit: !row.group.isSafeQuitTarget)
+            let title = "\(part.count) \(row.title) processes"
+            request(action, on: items, title: title, stackName: row.title, confirmsQuit: !row.group.isSafeQuitTarget)
         }
     }
 
@@ -205,8 +209,7 @@ final class ActionController {
             // so it is left alone.
             let isSameApp = current.bundlePath != nil && survivors.contains { $0.pid == snapshot.mainPid }
             guard isSameApp || survivors.count == current.processes.count else {
-                let name = "\(survivors.count) \(snapshot.name) \(survivors.count == 1 ? "process" : "processes")"
-                show(ProcessActions.perform(pending.action, on: survivors).message(for: pending.action, name: name))
+                perform(pending.action, on: survivors, of: snapshot.name)
                 return
             }
             guard ProcessActions.canAct(on: current, action: pending.action) else {
@@ -226,8 +229,18 @@ final class ActionController {
                 show("\(title) already exited.")
                 return
             }
-            show(ProcessActions.perform(pending.action, on: current).message(for: pending.action, name: title))
+            if let stackName = pending.stackName {
+                perform(pending.action, on: current, of: stackName)
+            } else {
+                show(ProcessActions.perform(pending.action, on: current).message(for: pending.action, name: title))
+            }
         }
+    }
+
+    private func perform(_ action: ProcessAction, on samples: [ProcessSample], of name: String) {
+        let outcome = ProcessActions.perform(action, on: samples)
+        let count = outcome.succeeded > 0 ? outcome.succeeded : samples.count
+        show(outcome.message(for: action, name: "\(count) \(name) \(count == 1 ? "process" : "processes")"))
     }
 }
 
