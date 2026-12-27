@@ -137,9 +137,12 @@ private func makeProject(_ root: URL, marker: String) throws {
         child.executableURL = URL(fileURLWithPath: "/bin/sleep")
         child.arguments = ["30"]
         try child.run()
-        let pid = child.processIdentifier
+        return (child, try running(child.processIdentifier, name: "sleep"))
+    }
+
+    private func running(_ pid: pid_t, name: String) throws -> ProcessSample {
         let started = try #require(KernelProcessList.process(pid)).startTime
-        return (child, sample(pid: pid, name: "sleep", path: "/bin/sleep", arguments: ["sleep", "30"], cwd: nil, startTime: started))
+        return sample(pid: pid, name: name, path: "/bin/\(name)", arguments: [name], cwd: nil, startTime: started)
     }
 
     private func scripts(_ samples: [ProcessSample], project: String? = nil) -> AppGroup {
@@ -181,6 +184,35 @@ private func makeProject(_ root: URL, marker: String) throws {
         #expect(ProcessActions.perform(.quit, on: target).succeeded == 1)
         first.child.waitUntilExit()
         #expect(second.child.isRunning)
+    }
+
+    // A script that runs one job after another is on a later job than the alert named by the time Quit App is clicked.
+    // The shell between them stands for npm's, which is filed outside the project's group.
+    @MainActor @Test func quittingAlsoStopsTheJobAnAlertedScriptHasStartedSince() throws {
+        let script = Process()
+        let output = Pipe()
+        script.executableURL = URL(fileURLWithPath: "/bin/sh")
+        script.arguments = ["-c", "for job in 1 2; do sh -c '/bin/sleep 30 & echo $!; wait'; done"]
+        script.standardOutput = output
+        try script.run()
+        let nextJob = {
+            let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+            return try running(#require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines))), name: "sleep")
+        }
+        let parent = try running(script.processIdentifier, name: "python3")
+        let firstJob = try nextJob()
+        let alerted = processIDs(rememberedFor: scripts([parent, firstJob], project: "/Users/x/code/app"))
+        kill(firstJob.pid, SIGTERM)
+        let secondJob = try nextJob()
+        let unrelated = try startSleep()
+        defer {
+            [script, unrelated.child].forEach { $0.terminate() }
+            kill(secondJob.pid, SIGTERM)
+        }
+        for project in ["/Users/x/code/app", nil] {
+            let target = try #require(AlertAction.quitTarget(in: scripts([parent, secondJob, unrelated.sample], project: project), processIDs: alerted))
+            #expect(target.pids == [parent.pid, secondJob.pid])
+        }
     }
 
     @Test func alertsFromBeforeProcessesWereRememberedQuitNothing() {

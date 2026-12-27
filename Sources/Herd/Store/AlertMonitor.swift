@@ -37,13 +37,18 @@ enum AlertAction {
         [groupKey: group.id, processesKey: group.processes.map(\.id)]
     }
 
-    // The part of the group the alert was about, or nil if none of it is still running.
+    // The part of the group the alert was about, with anything it has started since, or nil if none of it is still running.
     static func quitTarget(in group: AppGroup, processIDs: [String]) -> AppGroup? {
-        let target = AppGroup(
+        let alerted = Set(group.processes.filter { processIDs.contains($0.id) }.map(\.sample.pid))
+        let processes = group.processes.filter { process in
+            // Read live, because a parent can be outside the group, like the shell npm starts a script with.
+            sequence(first: process.sample.pid) { KernelProcessList.process($0)?.ppid }.prefix { $0 > 1 }.contains(where: alerted.contains)
+        }
+        guard !processes.isEmpty else { return nil }
+        return AppGroup(
             id: group.id, name: group.name, kind: group.kind, bundlePath: group.bundlePath, runtime: group.runtime, mainPid: group.mainPid,
-            processes: group.processes.filter { processIDs.contains($0.id) }, metrics: group.metrics, project: group.project
+            processes: processes, metrics: group.metrics, project: group.project
         )
-        return ProcessActions.canAct(on: target) ? target : nil
     }
 }
 
