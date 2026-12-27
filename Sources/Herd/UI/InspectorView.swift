@@ -13,7 +13,7 @@ struct InspectorView: View {
             InspectorContent(
                 group: group,
                 history: store.history(for: group.id),
-                interval: store.interval.rawValue,
+                interval: store.windowInterval.rawValue,
                 highlightedID: processID
             )
         } else {

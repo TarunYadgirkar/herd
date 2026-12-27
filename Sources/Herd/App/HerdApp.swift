@@ -17,7 +17,7 @@ struct HerdApp: App {
                 .environment(store)
                 .environment(actions)
                 .environment(AppDelegate.remote)
-                .environment(\.historySamples, store.historySamples)
+                .environment(\.historySamples, store.windowInterval.historySamples)
                 .frame(minWidth: 960, minHeight: 540)
                 .task { store.start() }
         }
