@@ -40,23 +40,36 @@ struct ScriptLabel: Equatable, Sendable {
     let title: String
     let location: String?
 
-    private static let flagsWithValue: Set<String> = ["-W", "-X", "--require", "-r", "--import", "--loader", "-cp", "-classpath", "--inspect-port"]
+    private static let flagsWithValue: Set<String> = ["-W", "-X", "--require", "-r", "--import", "--loader", "-cp", "-classpath", "--inspect-port", "--conditions"]
+    private static let npxScripts: Set<String> = ["npx", "npx-cli.js"]
 
     static func make(runtime: Runtime, arguments: [String], workingDirectory: String?) -> ScriptLabel {
         let args = arguments.dropFirst().filter { !$0.isEmpty }
         let folder = workingDirectory.map(abbreviate)
         if let renamed = renamedTitle(arguments) { return ScriptLabel(title: renamed, location: folder) }
-        if let module = value(after: "-m", in: args) { return ScriptLabel(title: "-m \(module)", location: folder) }
-        if args.contains("-c") || args.contains("-e") || args.contains("--eval") { return ScriptLabel(title: "inline code", location: folder) }
-        if runtime == .java, let jar = value(after: "-jar", in: args) { return fromPath(jar, workingDirectory: workingDirectory) }
-        guard let script = firstPositional(args) else { return ScriptLabel(title: "interactive", location: folder) }
+        // Every option after the script's name belongs to the script, not to Python or Node.
+        let scriptIndex = firstPositional(args)
+        let options = args[..<(scriptIndex ?? args.endIndex)]
+        if let module = value(after: "-m", in: args, options: options) { return ScriptLabel(title: "-m \(module)", location: folder) }
+        if options.contains("-c") || options.contains("-e") || options.contains("--eval") { return ScriptLabel(title: "inline code", location: folder) }
+        if runtime == .java, let jar = value(after: "-jar", in: args, options: options) { return fromPath(jar, workingDirectory: workingDirectory) }
+        guard let scriptIndex else { return ScriptLabel(title: "interactive", location: folder) }
+        let script = args[scriptIndex]
+        if npxScripts.contains((script as NSString).lastPathComponent), let package = args[(scriptIndex + 1)...].first(where: { !$0.hasPrefix("-") }) {
+            return ScriptLabel(title: withoutVersion(package), location: folder)
+        }
         if runtime == .java { return ScriptLabel(title: script.split(separator: ".").last.map(String.init) ?? script, location: folder) }
         return fromPath(script, workingDirectory: workingDirectory)
     }
 
+    static func script(in arguments: [String]) -> String? {
+        let args = arguments.dropFirst().filter { !$0.isEmpty }
+        return firstPositional(args).map { args[$0] }
+    }
+
     // Tools like npx overwrite their argv with a readable title ("npm exec @playwright/mcp@latest") and blank the rest.
     private static func renamedTitle(_ arguments: [String]) -> String? {
-        guard let first = arguments.first, first.contains(" "), !first.hasPrefix("/"),
+        guard let first = arguments.first, !first.isEmpty, first.contains(" ") || arguments.count > 1, !first.hasPrefix("/"),
               arguments.dropFirst().allSatisfy(\.isEmpty) else { return nil }
         let npmExec = "npm exec "
         guard first.hasPrefix(npmExec) else { return first }
@@ -69,18 +82,18 @@ struct ScriptLabel: Equatable, Sendable {
         return String(package[..<at])
     }
 
-    private static func value(after flag: String, in args: [String]) -> String? {
-        guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return nil }
+    private static func value(after flag: String, in args: [String], options: ArraySlice<String>) -> String? {
+        guard let index = options.firstIndex(of: flag), index + 1 < args.count else { return nil }
         return args[index + 1]
     }
 
-    private static func firstPositional(_ args: [String]) -> String? {
+    private static func firstPositional(_ args: [String]) -> Int? {
         var skipNext = false
-        for arg in args {
+        for (index, arg) in args.enumerated() {
             if skipNext { skipNext = false; continue }
             if flagsWithValue.contains(arg) { skipNext = true; continue }
             if arg.hasPrefix("-") { continue }
-            return arg
+            return index
         }
         return nil
     }

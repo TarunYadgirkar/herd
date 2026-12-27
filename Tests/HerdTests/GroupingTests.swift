@@ -15,6 +15,21 @@ import Testing
     }
 }
 
+@Suite struct RetitleTests {
+    @Test func followsACommandLineThatChanges() throws {
+        let grouper = AppGrouper()
+        let titles = [["node", "/opt/homebrew/bin/npx"], ["npm", ""], ["npm exec @playwright/mcp@latest", ""]].map { arguments in
+            let sample = ProcessSample(
+                id: "10", pid: 10, ppid: 1, responsiblePid: 10, uid: getuid(), name: "node", path: "/usr/local/bin/node", arguments: arguments,
+                startTime: nil, cpuPercent: 0, memoryBytes: 1, energyWatts: 0, diskReadBps: 0, diskWriteBps: 0, netInBps: 0, netOutBps: 0,
+                gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
+            )
+            return grouper.group([sample], regularAppPids: []).first?.processes.first?.title
+        }
+        #expect(titles == ["npx", "npm", "@playwright/mcp"])
+    }
+}
+
 @Suite struct RuntimeDetectionTests {
     @Test func detectsInterpretersByExecutableName() {
         #expect(Runtime.detect(executableName: "python3.12") == .python)
@@ -45,6 +60,20 @@ import Testing
         #expect(ScriptLabel.make(runtime: .node, arguments: ["node"], workingDirectory: nil).title == "interactive")
     }
 
+    @Test func leavesAScriptsOwnFlagsAlone() {
+        let title = { (runtime: Runtime, arguments: [String]) in ScriptLabel.make(runtime: runtime, arguments: arguments, workingDirectory: nil).title }
+        #expect(title(.node, ["node", "/x/node_modules/.bin/rollup", "-c", "-w"]) == "rollup")
+        #expect(title(.python, ["python3", "/x/bin/celery", "-A", "app", "worker", "-c", "4"]) == "celery")
+        #expect(title(.python, ["python3", "train.py", "-c", "config.yaml"]) == "train.py")
+        #expect(title(.python, ["python3", "/x/bin/pytest", "-m", "slow"]) == "pytest")
+        #expect(title(.ruby, ["ruby", "bin/rails", "server", "-e", "production"]) == "rails")
+        #expect(title(.node, ["node", "build.js", "--eval"]) == "build.js")
+        #expect(title(.java, ["java", "-cp", "lib/*", "com.example.Main", "-jar", "x.jar"]) == "Main")
+        #expect(title(.python, ["python3", "-W", "ignore", "-m", "pytest", "-m", "slow"]) == "-m pytest")
+        #expect(title(.node, ["node", "--conditions", "node", "worker.js"]) == "worker.js")
+        #expect(title(.python, ["python3", "-u", "-c", "import x", "-m", "y"]) == "inline code")
+    }
+
     @Test func skipsFlagsThatTakeValues() {
         let label = ScriptLabel.make(runtime: .node, arguments: ["node", "--require", "ts-node/register", "server.ts"], workingDirectory: nil)
         #expect(label.title == "server.ts")
@@ -62,6 +91,14 @@ import Testing
     @Test func usesRenamedArgvFromNpx() {
         let label = ScriptLabel.make(runtime: .node, arguments: ["npm exec @playwright/mcp@latest", "", ""], workingDirectory: nil)
         #expect(label.title == "@playwright/mcp")
+    }
+
+    @Test func namesNpxByItsPackageBeforeItRenamesItself() {
+        let title = { (arguments: [String]) in ScriptLabel.make(runtime: .node, arguments: arguments, workingDirectory: nil).title }
+        #expect(title(["node", "/opt/homebrew/bin/npx", "-y", "@playwright/mcp@latest"]) == "@playwright/mcp")
+        #expect(title(["node", "/x/lib/node_modules/npm/bin/npx-cli.js", "@playwright/mcp@latest", "--browser", "chrome"]) == "@playwright/mcp")
+        #expect(title(["node", "/opt/homebrew/bin/npx"]) == "npx")
+        #expect(title(["npm", "", "", ""]) == "npm")
     }
 
     @Test func labelsJavaByJarOrClassName() {

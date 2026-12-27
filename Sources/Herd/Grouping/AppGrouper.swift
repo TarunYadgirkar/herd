@@ -16,6 +16,7 @@ final class AppGrouper {
         let title: String
         let subtitle: String?
         let path: String
+        var arguments: [String] = []
     }
 
     private static let systemPrefixes = [
@@ -50,8 +51,9 @@ final class AppGrouper {
         var nextAssignments: [String: Assignment] = [:]
         nextAssignments.reserveCapacity(samples.count)
         let assigned = samples.map { sample in
-            let cached = assignments[sample.id].flatMap { $0.path == sample.path ? $0 : nil }
-            let assignment = cached ?? assign(sample, byPid: byPid)
+            let cached = assignments[sample.id].flatMap { $0.path == sample.path && $0.arguments == sample.arguments ? $0 : nil }
+            var assignment = cached ?? assign(sample, byPid: byPid)
+            assignment.arguments = sample.arguments
             nextAssignments[sample.id] = assignment
             return (sample, assignment)
         }
