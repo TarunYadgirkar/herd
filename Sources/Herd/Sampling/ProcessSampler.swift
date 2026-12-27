@@ -63,6 +63,8 @@ final class ProcessSampler {
     private struct Tick {
         let uptime: UInt64
         let date: Date
+        // When its readings were done, which is later than its start if one of them had to wait.
+        let readAt: UInt64
     }
 
     private struct Reading {
@@ -84,7 +86,7 @@ final class ProcessSampler {
     private var staticCache: [ProcessKey: StaticInfo] = [:]
     private var previous: [ProcessKey: Seen] = [:]
     private var lastTick: Tick?
-    private(set) var readAt: UInt64?
+    var readAt: UInt64? { lastTick?.readAt }
     private var kinfoBuffer: [kinfo_proc] = []
     private var ports: [ProcessKey: [UInt16]] = [:]
     private var tick = 0
@@ -137,7 +139,8 @@ final class ProcessSampler {
     // Any call here can wait: on a busy Mac the process list alone has taken 6 s. So each reading carries its own time, or a
     // long wait's worth of CPU would be divided by one short tick.
     func sample(extras: ProcessExtras = ProcessExtras()) -> [ProcessSample] {
-        let now = Tick(uptime: DispatchTime.now().uptimeNanoseconds, date: Date())
+        let uptime = DispatchTime.now().uptimeNanoseconds
+        let date = Date()
         let kernelList = listProcesses(&kinfoBuffer)
         var readings = [Reading?](repeating: nil, count: kernelList.count)
         var unreadable: [Int] = []
@@ -145,10 +148,10 @@ final class ProcessSampler {
             let direct = proc.pid == Self.kernelPid ? nil : readDirect(proc.pid)
             if let direct { readings[index] = direct } else { unreadable.append(index) }
         }
-        readAt = DispatchTime.now().uptimeNanoseconds
+        let readAt = DispatchTime.now().uptimeNanoseconds
         fillUnreadable(unreadable, of: kernelList, into: &readings)
-        let samples = buildSamples(kernelList, readings: readings, extras: extras, at: now.date)
-        lastTick = now
+        let samples = buildSamples(kernelList, readings: readings, extras: extras, at: date)
+        lastTick = Tick(uptime: uptime, date: date, readAt: readAt)
         return samples
     }
 
@@ -219,10 +222,12 @@ final class ProcessSampler {
     }
 
     // A process that started after the previous tick has run only inside this interval, so all of its counters belong
-    // to it. Without this baseline every process read 0% on its first tick and short-lived ones were never counted.
+    // to it. Without this baseline every process read 0% on its first tick and short-lived ones were never counted. One that
+    // started while that tick was still waiting for its readings has had longer, so its rate runs from its own start.
     private func newcomerBaseline(_ proc: KernelProcess) -> Counters? {
         guard let lastTick, proc.startTime >= lastTick.date else { return nil }
-        return .zero(at: lastTick.uptime)
+        let started = lastTick.uptime + UInt64(proc.startTime.timeIntervalSince(lastTick.date) * Self.nanosPerSecond)
+        return .zero(at: min(started, lastTick.readAt))
     }
 
     // A parent's child CPU grows when it reaps a child, by all that the child and its own children ever used. What Herd saw of

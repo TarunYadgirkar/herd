@@ -155,6 +155,27 @@ import Testing
         // The daily totals multiply the rate by this elapsed time, so together they have to give back what was used.
         #expect(abs(after.cpuPercent / 100 * elapsed - used) < used / 10)
     }
+
+    @Test func aStalledTickDoesNotLowerWhatTheNextNewProcessUsed() async throws {
+        var stall: TimeInterval = 2
+        let sampler = ProcessSampler(listProcesses: { buffer in
+            Thread.sleep(forTimeInterval: stall)
+            return KernelProcessList.all(reusing: &buffer)
+        })
+        _ = sampler.sample()
+        let firstRead = try #require(sampler.readAt)
+        stall = 0
+        let child = try spawnChild("/usr/bin/yes")
+        defer {
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
+        }
+        try await Task.sleep(for: .seconds(1))
+        let new = try #require(sampler.sample().first { $0.pid == child })
+        let elapsed = Double(try #require(sampler.readAt) - firstRead) / 1_000_000_000
+        #expect(new.cpuSeconds > 0)
+        #expect(abs(new.cpuPercent / 100 * elapsed - new.cpuSeconds) < new.cpuSeconds / 10)
+    }
 }
 
 @Test func aSlowGPUReadCountsTowardsItsRate() {
