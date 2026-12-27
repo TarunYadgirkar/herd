@@ -50,12 +50,20 @@ final class OffscreenWindow {
         settle()
         // SwiftUI's elements answer the accessibility calls without declaring the protocol, so they are asked as plain objects.
         func collect(_ element: AnyObject) -> [String] {
-            let value: Any? = (element as? NSObject)?.value(forKey: "accessibilityValue")
+            let hasValue = element.responds(to: NSSelectorFromString("accessibilityValue"))
+            let value: Any? = hasValue ? (element as? NSObject)?.value(forKey: "accessibilityValue") : nil
             let texts = [element.accessibilityLabel?() ?? nil, value.map { "\($0)" }]
             let own = texts.compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " = ")
-            let children = (element.accessibilityChildren?() ?? nil) ?? []
+            let children = (element as? NSTableView).map(cells) ?? (element.accessibilityChildren?() ?? nil) ?? []
             return (own.isEmpty ? [] : [own]) + children.flatMap { collect($0 as AnyObject) }
         }
         return collect(host)
+    }
+
+    // A table lists its rows to a screen reader without what is in them, so its cells are asked instead.
+    private func cells(of table: NSTableView) -> [NSView] {
+        var cells: [NSView] = []
+        table.enumerateAvailableRowViews { row, _ in cells += row.subviews.flatMap(\.subviews) }
+        return cells
     }
 }

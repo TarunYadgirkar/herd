@@ -61,6 +61,23 @@ import Testing
         #expect(store.groups.first?.metrics.cpu == 90)
     }
 
+    // The table takes new rows only every few seconds, so without a pause its rows can be behind the header.
+    @Test func theTableStandsAtTheSameMomentAsTheHeaderWhilePaused() throws {
+        let suite = "herd-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        show(cpu: 1, after: 0)
+        let window = OffscreenWindow(
+            ContentView().environment(store).environment(ActionController(store: store)).defaultAppStorage(defaults).frame(width: 1000, height: 600)
+        )
+        #expect(window.spokenText.contains("1.0%"))
+        show(cpu: 40, after: 1)
+        store.isPaused = true
+        #expect(window.spokenText.contains("40%"))
+        store.show([app(cpu: 30)], cpu: 0.3, at: start.addingTimeInterval(2), forced: true)
+        #expect(window.spokenText.contains("30%"))
+    }
+
     // Refresh Now takes a frame outside the usual rhythm.
     @Test func refreshNowMovesAPausedWindowOnWithoutResumingIt() {
         show(cpu: 10, after: 0)
