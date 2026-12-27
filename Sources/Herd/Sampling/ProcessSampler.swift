@@ -40,7 +40,6 @@ final class ProcessSampler {
 
     private struct Counters {
         let cpuNanos: UInt64
-        var childCpuNanos: UInt64 = 0
         let energyNanojoules: UInt64
         let idleWakeups: UInt64
         let diskRead: UInt64
@@ -53,7 +52,9 @@ final class ProcessSampler {
     }
 
     private struct Seen {
-        let counters: Counters
+        // Nil for a process Herd has never been able to read.
+        let counters: Counters?
+        let childCpuNanos: UInt64
         let ppid: pid_t
     }
 
@@ -64,6 +65,8 @@ final class ProcessSampler {
 
     private struct Reading {
         let counters: Counters?
+        // Nil when the root helper took the reading, because it doesn't report this one.
+        var childCpuNanos: UInt64?
         let reported: ReportedUsage?
         let memory: UInt64
         let threads: Int
@@ -87,9 +90,11 @@ final class ProcessSampler {
     private static let kernelPid: pid_t = 0
     private static let systemPrefixes = ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/", "/usr/bin/", "/bin/"]
     private let currentUid = getuid()
+    private let listProcesses: (inout [kinfo_proc]) -> [KernelProcess]
     private var argumentBuffer = [UInt8](repeating: 0, count: ProcessIntrospection.argumentBufferSize())
 
-    init() {
+    init(listProcesses: @escaping (inout [kinfo_proc]) -> [KernelProcess] = { KernelProcessList.all(reusing: &$0) }) {
+        self.listProcesses = listProcesses
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
         ticksToNanos = Double(timebase.numer) / Double(timebase.denom)
@@ -126,7 +131,7 @@ final class ProcessSampler {
 
     func sample(extras: ProcessExtras = ProcessExtras()) -> [ProcessSample] {
         let now = Tick(uptime: DispatchTime.now().uptimeNanoseconds, date: Date())
-        let kernelList = KernelProcessList.all(reusing: &kinfoBuffer)
+        let kernelList = listProcesses(&kinfoBuffer)
         var readings = [Reading?](repeating: nil, count: kernelList.count)
         var unreadable: [Int] = []
         for (index, proc) in kernelList.enumerated() {
@@ -185,9 +190,12 @@ final class ProcessSampler {
             let info = staticCache[key].flatMap { $0.comm == proc.comm ? $0 : nil } ?? loadStaticInfo(proc)
             nextCache[key] = info
             let reading = readings[index]
-            if let counters = reading?.counters { nextPrevious[key] = Seen(counters: counters, ppid: proc.ppid) }
-            let last = previous[key]?.counters ?? newcomerBaseline(proc)
-            var sample = makeSample(proc, info: info, reading: reading, last: last, reapedCpu: reaped[proc.pid] ?? 0)
+            let seen = previous[key]
+            let countedChildCpu = (seen?.childCpuNanos ?? 0).saturatingAdd(reaped[proc.pid] ?? 0)
+            let childCpu = reading?.childCpuNanos ?? countedChildCpu
+            nextPrevious[key] = Seen(counters: reading?.counters ?? seen?.counters, childCpuNanos: childCpu, ppid: proc.ppid)
+            let last = seen?.counters ?? newcomerBaseline(proc)
+            var sample = makeSample(proc, info: info, reading: reading, last: last, unseenChildCpu: childCpu.saturatingSub(countedChildCpu))
             Self.apply(extras, to: &sample)
             if info.tracksPorts {
                 let known = refreshPorts ? nil : ports[key]
@@ -209,14 +217,19 @@ final class ProcessSampler {
         return .zero(at: lastTick.uptime)
     }
 
-    // A parent's child CPU grows when it reaps a child. Children Herd already saw have had their CPU counted up to the
-    // last tick, so only the rest (children that lived and died between ticks) is added to the parent.
+    // A parent's child CPU grows when it reaps a child, by all that the child and its own children ever used. What Herd saw of
+    // them was counted up to the last tick, so only the rest (children that lived and died between ticks) is added to the
+    // parent. A finished parent passes its share up to the nearest process still running. One Herd couldn't read may have
+    // used any amount before this tick, so nothing is added for it.
     private func reapedChildCpu(current: Set<ProcessKey>) -> [pid_t: UInt64] {
-        var seenByParent: [pid_t: UInt64] = [:]
-        for (key, seen) in previous where !current.contains(key) {
-            seenByParent[seen.ppid, default: 0] += seen.counters.cpuNanos &+ seen.counters.childCpuNanos
+        var counted: [pid_t: UInt64] = [:]
+        // Children start after their parents, so going youngest first each parent has its children's share before it passes it on.
+        for (key, seen) in previous.lazy.filter({ !current.contains($0.key) }).sorted(by: { $0.key.start > $1.key.start }) {
+            let own = seen.counters.map { $0.cpuNanos.saturatingAdd(seen.childCpuNanos) } ?? .max
+            let inherited = counted.removeValue(forKey: key.pid) ?? 0
+            counted[seen.ppid] = (counted[seen.ppid] ?? 0).saturatingAdd(own).saturatingAdd(inherited)
         }
-        return seenByParent
+        return counted
     }
 
     private static func apply(_ extras: ProcessExtras, to sample: inout ProcessSample) {
@@ -227,7 +240,7 @@ final class ProcessSampler {
         sample.netOutBps = rate.outBps
     }
 
-    private func makeSample(_ proc: KernelProcess, info: StaticInfo, reading: Reading?, last: Counters?, reapedCpu: UInt64) -> ProcessSample {
+    private func makeSample(_ proc: KernelProcess, info: StaticInfo, reading: Reading?, last: Counters?, unseenChildCpu: UInt64) -> ProcessSample {
         var sample = ProcessSample(
             id: info.id,
             pid: proc.pid,
@@ -260,7 +273,7 @@ final class ProcessSampler {
         guard let current = reading?.counters else { return sample }
         sample.cpuSeconds = Double(current.cpuNanos) / Self.nanosPerSecond
         guard let last, current.time > last.time else { return sample }
-        Self.applyRates(from: last, to: current, reapedCpu: reapedCpu, on: &sample)
+        Self.applyRates(from: last, to: current, unseenChildCpu: unseenChildCpu, on: &sample)
         return sample
     }
 
@@ -272,10 +285,9 @@ final class ProcessSampler {
         sample.cpuSeconds = reported.cpuSeconds
     }
 
-    private static func applyRates(from last: Counters, to current: Counters, reapedCpu: UInt64, on sample: inout ProcessSample) {
+    private static func applyRates(from last: Counters, to current: Counters, unseenChildCpu: UInt64, on sample: inout ProcessSample) {
         let seconds = Double(current.time - last.time) / nanosPerSecond
-        let unseenChildren = current.childCpuNanos.saturatingSub(last.childCpuNanos).saturatingSub(reapedCpu)
-        let cpuNanos = current.cpuNanos.saturatingSub(last.cpuNanos) &+ unseenChildren
+        let cpuNanos = current.cpuNanos.saturatingSub(last.cpuNanos) &+ unseenChildCpu
         let wakeups = current.idleWakeups.saturatingSub(last.idleWakeups)
         sample.cpuPercent = Double(cpuNanos) / nanosPerSecond / seconds * 100
         sample.energyWatts = Double(current.energyNanojoules.saturatingSub(last.energyNanojoules)) / nanosPerSecond / seconds
@@ -297,7 +309,6 @@ final class ProcessSampler {
         let childTicks = usage.ri_child_user_time &+ usage.ri_child_system_time
         let counters = Counters(
             cpuNanos: UInt64(Double(ticks) * ticksToNanos),
-            childCpuNanos: UInt64(Double(childTicks) * ticksToNanos),
             energyNanojoules: usage.ri_energy_nj,
             idleWakeups: usage.ri_pkg_idle_wkups,
             diskRead: usage.ri_diskio_bytesread,
@@ -305,7 +316,8 @@ final class ProcessSampler {
             time: now
         )
         return Reading(
-            counters: counters, reported: nil, memory: usage.ri_phys_footprint, threads: threadCount(pid),
+            counters: counters, childCpuNanos: UInt64(Double(childTicks) * ticksToNanos), reported: nil,
+            memory: usage.ri_phys_footprint, threads: threadCount(pid),
             compressed: CompressedMemory.bytes(of: pid, footprint: usage.ri_phys_footprint)
         )
     }
@@ -343,4 +355,5 @@ final class ProcessSampler {
 
 private extension UInt64 {
     func saturatingSub(_ other: UInt64) -> UInt64 { self > other ? self - other : 0 }
+    func saturatingAdd(_ other: UInt64) -> UInt64 { self > .max - other ? .max : self + other }
 }

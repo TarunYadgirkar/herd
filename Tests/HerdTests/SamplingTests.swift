@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import Herd
@@ -48,7 +49,7 @@ import Testing
     @Test func cpuOfAChildReapedAfterATickAsAZombieIsNotChargedToItsParentAgain() async throws {
         let sampler = ProcessSampler()
         _ = sampler.sample()
-        let child = try spawnBusyChild()
+        let child = try spawnChild("/usr/bin/yes")
         var isReaped = false
         defer {
             if !isReaped {
@@ -69,6 +70,45 @@ import Testing
         #expect(seen.cpuSeconds > 0.1)
         #expect(parent.cpuPercent < seen.cpuSeconds / elapsed * 100)
     }
+
+    // A shell usually exits right after the program it ran, so both are gone by the next tick.
+    @Test func cpuOfAChainThatEndsTogetherIsNotChargedToTheAppAboveItAgain() async throws {
+        let sampler = ProcessSampler()
+        let wrapper = try spawnChild("/bin/sh", "-c", "ulimit -t 20; /usr/bin/yes; true")
+        let worker = try await sampleUntilBusy(sampler) { $0.ppid == wrapper }
+        let charged = try cpuCharged(by: sampler) {
+            kill(worker.pid, SIGKILL)
+            #expect(waitpid(wrapper, nil, 0) == wrapper)
+        }
+        #expect(charged < worker.cpuSeconds / 2)
+    }
+
+    // Terminal starts each shell through login, which runs as root, so Herd can't read it without the helper.
+    @Test(arguments: [false, true])
+    func cpuBelowAProcessHerdCannotReadIsNotChargedAgain(outlivesItsChild: Bool) async throws {
+        let unreadable: pid_t = 1 << 22
+        var child: pid_t = 0
+        var hidden: Set<pid_t> = []
+        let sampler = ProcessSampler { buffer in
+            let login = KernelProcess(pid: unreadable, ppid: getpid(), uid: 0, comm: "login", startTime: .distantPast, isStopped: false)
+            return (KernelProcessList.all(reusing: &buffer) + [login]).filter { !hidden.contains($0.pid) }.map {
+                guard $0.pid == child else { return $0 }
+                return KernelProcess(pid: child, ppid: unreadable, uid: $0.uid, comm: $0.comm, startTime: $0.startTime, isStopped: $0.isStopped)
+            }
+        }
+        child = try spawnChild("/usr/bin/yes")
+        let worker = try await sampleUntilBusy(sampler) { $0.pid == child }
+        if outlivesItsChild {
+            hidden = [child]
+            _ = sampler.sample()
+        }
+        let charged = try cpuCharged(by: sampler) {
+            hidden = [child, unreadable]
+            kill(child, SIGKILL)
+            #expect(waitpid(child, nil, 0) == child)
+        }
+        #expect(charged < worker.cpuSeconds / 2)
+    }
 }
 
 // Reading a process while the kernel is halfway through counting its I/O has returned 18446744073709535232 bytes written.
@@ -77,17 +117,36 @@ import Testing
     #expect(ProcessSampler.bytesWritten(16_384) == 16_384)
 }
 
+// A busy Mac can keep a new process waiting, so this goes by the CPU time it got rather than by the clock.
+private func sampleUntilBusy(_ sampler: ProcessSampler, _ matches: (ProcessSample) -> Bool) async throws -> ProcessSample {
+    var latest: ProcessSample?
+    for _ in 0..<200 where (latest?.cpuSeconds ?? 0) < 1 {
+        try await Task.sleep(for: .milliseconds(100))
+        latest = sampler.sample().first(where: matches)
+    }
+    return try #require(latest)
+}
+
+// CPU seconds the next tick charges this process beyond what its own threads used.
+private func cpuCharged(by sampler: ProcessSampler, whileEnding end: () throws -> Void) throws -> Double {
+    let start = DispatchTime.now().uptimeNanoseconds
+    let ownStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+    try end()
+    let own = try #require(sampler.sample().first { $0.pid == getpid() })
+    let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+    return own.cpuPercent / 100 * elapsed - Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - ownStart) / 1_000_000_000
+}
+
 // Foundation's Process reaps its child as soon as it exits, so a zombie needs a child only this test waits for.
-private func spawnBusyChild() throws -> pid_t {
+private func spawnChild(_ command: String...) throws -> pid_t {
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
-    let path = "/usr/bin/yes"
-    let arguments: [UnsafeMutablePointer<CChar>?] = [strdup(path), nil]
+    let arguments: [UnsafeMutablePointer<CChar>?] = command.map { strdup($0) } + [nil]
     defer { arguments.forEach { free($0) } }
     var pid: pid_t = 0
-    let status = posix_spawn(&pid, path, &actions, nil, arguments, nil)
+    let status = posix_spawn(&pid, command[0], &actions, nil, arguments, nil)
     guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EAGAIN) }
     return pid
 }
