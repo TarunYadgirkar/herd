@@ -85,3 +85,37 @@ private func spawnBusyChild() throws -> pid_t {
     guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EAGAIN) }
     return pid
 }
+
+@Suite struct DiskImageTests {
+    // The SSD is busy with other work too, so the quietest of three rounds is the one that counts.
+    @Test func readsFromADiskImageAreNotCountedAsDiskReads() throws {
+        let device = try hdiutil(["attach", "-nomount", "ram://131072"])
+        defer { _ = try? hdiutil(["detach", device]) }
+        let file = open(device.replacingOccurrences(of: "/dev/disk", with: "/dev/rdisk"), O_RDONLY)
+        defer { close(file) }
+        let size = 1 << 26
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: Int(getpagesize()))
+        defer { buffer.deallocate() }
+        let counted = (0..<3).map { _ in
+            let sampler = SystemSampler()
+            _ = sampler.sample()
+            let start = ContinuousClock.now
+            for _ in 0..<16 { #expect(pread(file, buffer, size, 0) == size) }
+            return sampler.sample().diskReadBps * ((ContinuousClock.now - start) / .seconds(1))
+        }
+        #expect(try #require(counted.min()) < Double(size * 8))
+    }
+
+    private func hdiutil(_ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

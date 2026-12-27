@@ -267,11 +267,20 @@ extension SystemSampler {
     private static func diskBytes() -> DiskBytes {
         var total = DiskBytes()
         forEachService(matching: "IOBlockStorageDriver") { service in
-            guard let stats = dictionaryProperty(service, "Statistics") else { return }
+            guard !isDiskImage(service), let stats = dictionaryProperty(service, "Statistics") else { return }
             total.read += (stats["Bytes (Read)"] as? NSNumber)?.uint64Value ?? 0
             total.written += (stats["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0
         }
         return total
+    }
+
+    // A mounted disk image has a driver of its own, but its data is a file, so real reads already show on the disk holding it.
+    private static func isDiskImage(_ driver: io_object_t) -> Bool {
+        let device = IORegistryEntrySearchCFProperty(
+            driver, kIOServicePlane, "Device Characteristics" as CFString, kCFAllocatorDefault,
+            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+        ) as? [String: Any]
+        return device?["Product Name"] as? String == "Disk Image"
     }
 
     private static func gpuUtilization() -> Double? {
