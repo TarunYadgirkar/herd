@@ -162,7 +162,7 @@ final class ProcessSampler {
             energyNanojoules: usage.energyNanojoules,
             idleWakeups: usage.idleWakeups,
             diskRead: usage.diskRead,
-            diskWrite: usage.diskWrite,
+            diskWrite: Self.bytesWritten(usage.diskWrite),
             time: now
         )
         return Reading(counters: counters, reported: nil, memory: usage.footprint, threads: Int(usage.threads), compressed: usage.compressed)
@@ -301,13 +301,18 @@ final class ProcessSampler {
             energyNanojoules: usage.ri_energy_nj,
             idleWakeups: usage.ri_pkg_idle_wkups,
             diskRead: usage.ri_diskio_bytesread,
-            diskWrite: usage.ri_diskio_byteswritten,
+            diskWrite: Self.bytesWritten(usage.ri_diskio_byteswritten),
             time: now
         )
         return Reading(
             counters: counters, reported: nil, memory: usage.ri_phys_footprint, threads: threadCount(pid),
             compressed: CompressedMemory.bytes(of: pid, footprint: usage.ri_phys_footprint)
         )
+    }
+
+    // The kernel reports all I/O minus reads and counts the two separately, so a reading taken in between comes out below zero.
+    static func bytesWritten(_ reported: UInt64) -> UInt64 {
+        UInt64(max(Int64(bitPattern: reported), 0))
     }
 
     private func threadCount(_ pid: pid_t) -> Int {

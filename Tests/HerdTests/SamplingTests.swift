@@ -71,6 +71,12 @@ import Testing
     }
 }
 
+// Reading a process while the kernel is halfway through counting its I/O has returned 18446744073709535232 bytes written.
+@Test func writtenBytesCaughtMidwayAreNotAHugeNumber() {
+    #expect(ProcessSampler.bytesWritten(18_446_744_073_709_535_232) == 0)
+    #expect(ProcessSampler.bytesWritten(16_384) == 16_384)
+}
+
 // Foundation's Process reaps its child as soon as it exits, so a zombie needs a child only this test waits for.
 private func spawnBusyChild() throws -> pid_t {
     var actions: posix_spawn_file_actions_t?
