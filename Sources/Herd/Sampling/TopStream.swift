@@ -131,8 +131,9 @@ final class TopStream: @unchecked Sendable {
     // script(1) gives top a pty so it line-buffers, and makes that pty top's controlling terminal:
     // Herd can't signal the setuid top directly, but if Herd dies script exits and the hangup takes top down with it.
     // Sorting by descending pid puts kernel_task last, which marks the end of each sample.
-    private func arguments() -> [String] {
-        ["-q", "/dev/null", Self.topPath, "-l", "0", "-s", String(Int(interval)), "-o", "pid", "-F", "-R", "-stats", Self.columns]
+    func arguments() -> [String] {
+        ["-q", "/dev/null"] + NetworkSampler.onLiveTerminal
+            + [Self.topPath, "-l", "0", "-s", String(Int(interval)), "-o", "pid", "-F", "-R", "-stats", Self.columns]
     }
 
     private func receive(_ data: Data, from handle: FileHandle) {

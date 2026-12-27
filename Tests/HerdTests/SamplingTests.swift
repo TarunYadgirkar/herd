@@ -426,12 +426,13 @@ private func spawnChild(_ command: String...) throws -> pid_t {
         #expect(network.rates()[7]?.outBps == 100_000)
     }
 
-    // script can be stopped before nettop owns the terminal script made for it, and nettop never leaves a dead one.
-    @Test func nettopDoesNotStartOnADeadTerminal() throws {
+    // script can be stopped before its command owns the terminal script made for it, and nettop and top never leave a dead one.
+    @Test(arguments: [NetworkSampler().arguments(), TopStream().arguments()])
+    func aReaderDoesNotStartOnADeadTerminal(arguments: [String]) throws {
         var (script, terminal): (Int32, Int32) = (0, 0)
         try #require(openpty(&script, &terminal, nil, nil, nil) == 0)
         close(script)
-        let command = Array(NetworkSampler().arguments().dropFirst(2))
+        let command = Array(arguments.dropFirst(2))
         let reader = Process()
         reader.executableURL = URL(filePath: command[0])
         reader.arguments = Array(command.dropFirst())
