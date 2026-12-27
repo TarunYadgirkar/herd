@@ -127,6 +127,32 @@ import Testing
         Case("docker", "exec", "ssh", "mysql", "-p2222FAKE1", "app", kept: ["app"]),
         Case("lftp", "-u", "me,FAKE1", "ftp://h", kept: ["ftp://h"]),
         Case("app", "-U", "me>=1,FAKE1", "x", kept: ["x"]),
+        Case("rsync", "-az", "--rsh=sshpass -p FAKE1 ssh -p 2222", "a", "me@h:/x", kept: ["--rsh=sshpass -p", "ssh -p 2222 a me@h:/x"]),
+        Case("ssh", "-o", "ProxyCommand=sshpass -p FAKE1 ssh -W %h:%p jump", "h", kept: ["ssh -W %h:%p jump h"]),
+        Case("env", "GIT_SSH_COMMAND=sshpass -pFAKE1 ssh", "git", "pull", kept: ["ssh git pull"]),
+        Case("sh", "-c", "env 'RSYNC_RSH=sshpass -p FAKE1 ssh' rsync a b", kept: ["rsync a b"]),
+        Case("app", "--db.cmd=mysql -uroot -pFAKE1 app", kept: ["--db.cmd=mysql -uroot", "app"]),
+        Case("sh", "-c", #"\mysql -uroot -pFAKE1 app"#, kept: [#"\mysql -uroot"#, "app"]),
+    ]
+
+    // An on/off flag has no value, so what follows it is the next flag and not a secret.
+    static let afterASwitch: [Case] = [
+        Case("server", "--enable-auth", "--jwtSecret", "FAKE1", "--port", "3000", kept: ["--enable-auth --jwtSecret", "--port 3000"]),
+        Case("server", "--oauth", "--db_password=FAKE one FAKE", "--port", "3000", kept: ["--oauth --db_password=", "--port 3000"]),
+        Case("keytool", "-genkeypair", "-storepass", "FAKE1", "-keypass", "FAKE2", kept: ["-genkeypair -storepass", "-keypass"]),
+        Case("sh", "-c", "server --enable-auth --jwtSecret \"FAKE one FAKE\" --port 3000", kept: ["--enable-auth --jwtSecret", "--port 3000"]),
+        Case("npm exec foo --oauth --apiKey FAKE one FAKE --port 3000", kept: ["--oauth --apiKey", "--port 3000"]),
+        Case("claude", "--mcp-config", #"{"args":["-y","foo","--oauth","--apiKey","FAKE1","--port"]}"#, kept: [#""--oauth","--apiKey""#, "--port"]),
+        // A secret can start with a dash and hold one of these words itself.
+        Case("app", "--token", "-FAKEkey9", "--port", "3000", kept: ["--port 3000"]),
+        Case("app", "--password", "--FAKEtoken"),
+        Case("app", "--password", "-FAKE-key-1", "--logLevel", "debug", kept: ["app --password"]),
+        Case("app", "--password", "-FAKEkey9", "host", kept: ["app --password"]),
+        Case("app", "--password", "-FAKEkey one FAKE", kept: ["app --password"]),
+        Case("app", "--token", "-FAKEkey+/FAKE=", "--port", "3000", kept: ["--port 3000"]),
+        Case("claude", "--mcp-config", #"{"args":["--oauth","--API_KEY","FAKE1","--port"]}"#, kept: ["--port"]),
+        Case("server", "--enable-auth", "--jwtSecret", "-FAKE1", "--port", "3000", kept: ["--port 3000"]),
+        Case("sh", "-c", "server --enable-auth --jwtSecret -FAKE1 --port 3000", kept: ["--port 3000"]),
     ]
 
     // The quote that closes a tool's path, and an escaped or lone one, must not pass for the start of quoted text.
@@ -205,7 +231,7 @@ import Testing
         Case("run", "AKIAFAKE12345678"), Case("run", "eyJFAKE12345678.eyJFAKE.FAKE"), Case("run", "hf_FAKEFAKEFAKEFAKEFAKEFAKEFAKE"),
     ]
 
-    @Test(arguments: [oneString, addresses, separate, wrapped, quotedTools, besideTheName, json, pairs, shapes].flatMap(\.self))
+    @Test(arguments: [oneString, addresses, separate, wrapped, afterASwitch, quotedTools, besideTheName, json, pairs, shapes].flatMap(\.self))
     func aSecretNeverLeaves(_ test: Case) {
         let shown = MCPFormat.command(test.arguments)
         #expect(!shown.contains("FAKE"))
@@ -224,6 +250,13 @@ import Testing
         ["sh", "-c", "docker run -v db:/var/lib/mysql -p \"3306:3306\" -p '127.0.0.1:33060:33060' mysql:8"],
         ["sh", "-c", "docker run -v db:/var/lib/mysql -p $PORT:3306 mysql:8"],
         ["sh", "-c", "docker run -v db:/var/lib/mysql -p \"${DB_PORT}:3306\" mysql:8"],
+        ["docker", "run", "-e", "DB_HOST=mysql", "-p", "3000", "app"],
+        ["docker", "run", "--network=mysql", "-p", "3306", "app"],
+        ["docker", "run", "--name=mysql", "-p", "3306", "mysql:8"],
+        ["sh", "-c", "DB_CLIENT=mysql next dev -p 3000"],
+        ["sh", "-c", "docker run -e \"DB_HOST=mysql\" -p 3000 app"],
+        ["server", "--enable-auth", "--logLevel", "debug"],
+        ["sh", "-c", "server --enable-auth \\\n  --port 3000"],
         ["ssh", "mysql", "-p", "2222"],
         ["sh", "-c", "ssh mysql -p 2222 'tail -f x.log'"],
         ["sh", "-c", "mysql \"app\" < x.sql; ssh \"me@host\" -p 2222"],

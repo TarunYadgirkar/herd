@@ -148,10 +148,13 @@ enum CommandRedactor {
 
     private static let nextArgument = "(?:\(end)[\(value)\(line)])+"
     private static let shellOperator = #"(?:&&|\|\|?|[;<>&]|\d?>\S*)\s"#
-    private static let gap = #"(?:\#(nextArgument)|\\*["'`]?(?:\s|\\\n)+(?!\#(shellOperator))|\\*["'`]\s*,\s*)"#
+    private static let gap = #"(?:\#(nextArgument)|\\*["'`]?(?:\s|\\\n)++(?!\#(shellOperator))|\\*["'`]\s*,\s*)"#
     private static let scheme = "(?:(?:basic|bearer|digest|token)\(anyName)?\(gap))?"
     // Another flag means the one before it took no value, and a mask with only punctuation after it is a value already hidden.
-    private static let isValue = #"(?!\#(mask)[,;)\]}\#(end)]|\\*["'`]?(?-i:-[A-Za-z]|--[a-z][a-z-]*+)[=\s"'`\\\#(end)\#(flagged)-\#(password)])"#
+    private static let isValue = #"(?!\#(mask)[,;)\]}\#(end)]|\\*["'`]?\#(mask)\#(flagged)|\\*["'`]?(?-i:-[A-Za-z]|--\#(flagWords))[=\s"'`\\\#(end)\#(flagged)-\#(password)]"#
+        + #"|\\*["'`]?-(?-i:\#(flagWords))\#(flagged)(?:=|\#(gap)(?!\\*["'`]?-)))"#
+    // Words such as jwtSecret, db_password and api-key, which a random secret is not made of.
+    private static let flagWords = "[a-z][a-z-]*+(?:[_.]?[A-Z]?[a-z-]+)*+"
     private static let notPort = #"(?!\d{1,5}(?:[/?#\s,;)\]}"'`\#(end)]))"#
     // Docker's -p 3306:3306 or -p $PORT:3306
     private static let port = #"(?:[\d.]+|\$\{?\w*port\w*\}?)"#
@@ -168,7 +171,9 @@ enum CommandRedactor {
     private static func argument(or unquoted: String) -> String { "(?:(?<=[\(value)\(line)])\(any)+|\(quoted)|\(unquoted))" }
 
     private static let nameEnd = #"(?![\w.:-])"#
-    private static let tool = #"(?<=[\s;&|(/"'`\#(value)\#(line)\#(apostrophe)]|\\[nt])(?<!--name(?:\s|\#(end)\#(value)))"#
+    private static let tool = #"(?:(?<=[\s;&|(/"'`\\\#(value)\#(line)\#(apostrophe)]|\\[nt])"#
+        // In --rsh='mysql -p' the tool is run, and in -e DB_HOST=mysql -p 3000 it is only a name.
+        + #"|(?<=[\#(value)"'\#(apostrophe)][\w.-]{1,60}=)(?=[\w-]+\#(named)?\s))(?<!--name(?:\s|\#(end)\#(value)))"#
         // In ssh mysql -p 2222 the name is another computer's.
         + #"(?!(?<=ssh(?:\s|\#(end)\#(value)))[\w-]+\#(gap)(?-i:-p)\#(gap)\d{1,5}[\s\#(end)])"#
 
@@ -216,6 +221,8 @@ enum CommandRedactor {
     private static func makeValues(unquoted: String) -> [Rule] {
         let secretValue = argument(or: unquoted)
         let values: [(kept: String, secret: String)] = [
+            // In --token -a1Key2 the last word may be the secret, or a flag with a secret after it, so its mark is kept for that.
+            (#"\#(flagged)\#(gap)\#(isValue)\\*["'`]?"#, #"(?:-[\[\]\w.%-]+(?=\#(flagged)\\*["'`\#(end)])|(?<=\s)-[\[\]\w.%-]+(?=\#(flagged)[=\s]))"#),
             // Docker's -p maps a port, even when the image or container is called mysql.
             (#"(?i:auth)\#(named)\#(password)\#(gap)"#, #"\#(secretValue)(?:\#(gap)\#(word))?"#),
             (#"(?<q>\#(quote))-\w\#(password)"#, #"(?:(?!\#(endQuote))\#(any))+"#),
