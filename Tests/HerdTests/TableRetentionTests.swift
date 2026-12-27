@@ -103,7 +103,8 @@ private final class HostedTable {
             table.show(apps)
         }
         #expect(try table.outline().numberOfRows == apps.count + (isTree ? 1 : 2))
-        #expect(table.listsAlive <= 2)
+        // Usually 1, and 2 on macOS 15. A table that leaks them keeps 21.
+        #expect(table.listsAlive <= 5)
     }
 
     @Test func openTreeRowRedrawsWhenOnlyItsChildrenChange() throws {
