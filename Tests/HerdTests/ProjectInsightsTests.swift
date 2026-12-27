@@ -333,7 +333,7 @@ private func ledger(idle: [pid_t: TimeInterval], networkMeasured: TimeInterval =
         let curl = group("proc:curl", [(proc(201, ppid: 200, responsible: 999, name: "curl"), "curl")])
         let idle = [100, 200, 201, 300].reduce(into: [pid_t: TimeInterval]()) { $0[$1] = Self.hours }
         let offered = { (measured: TimeInterval) in
-            report([orphans, curl], ledger: ledger(idle: idle, networkMeasured: measured), online: [100, 201].contains).leftovers.map(\.root.pid)
+            report([orphans, curl], ledger: ledger(idle: idle, networkMeasured: measured), online: { [100, 201].contains($0) }).leftovers.map(\.root.pid)
         }
         #expect(offered(0) == [300])
         #expect(offered(29 * 60) == [300])

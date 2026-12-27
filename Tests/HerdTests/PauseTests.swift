@@ -280,7 +280,7 @@ import Testing
     @Test func stopLeftoversSkipsAToolThatHasBecomeBusySinceThePause() throws {
         let start = Date()
         func show(_ minutes: Double, cpu: Double) throws {
-            let tools = try [old, new].map { orphan(try $0.sample(cpu: $0 === old ? cpu : 0)) }
+            let tools = try [old, new].map { (tool: Sleeper) in orphan(try tool.sample(cpu: tool === old ? cpu : 0)) }
             store.show([.fixture("shop", project: "/Users/x/shop", tools.map { ($0, "server \($0.pid)") })], at: start.addingTimeInterval(minutes * 60))
         }
         for tick in 0...80 { try show(Double(tick) * 0.4, cpu: 0) }
