@@ -15,6 +15,40 @@ import Testing
     }
 }
 
+@Suite struct XcodeToolTests {
+    private static let developer = "/Applications/Xcode.app/Contents/Developer"
+    private static let python = "\(developer)/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+
+    private func process(_ pid: pid_t, responsible: pid_t, path: String, arguments: [String] = []) -> ProcessSample {
+        ProcessSample(
+            id: "\(pid)", pid: pid, ppid: 1, responsiblePid: responsible, uid: getuid(), name: (path as NSString).lastPathComponent,
+            path: path, arguments: arguments, startTime: nil, cpuPercent: 0, memoryBytes: 1, energyWatts: 0, diskReadBps: 0,
+            diskWriteBps: 0, netInBps: 0, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
+        )
+    }
+
+    private func groupIDs(_ samples: [ProcessSample]) -> [pid_t: String] {
+        let groups = AppGrouper().group(samples, regularAppPids: [])
+        return Dictionary(uniqueKeysWithValues: groups.flatMap { group in group.pids.map { ($0, group.id) } })
+    }
+
+    @Test func applesPythonIsNotPartOfXcode() {
+        #expect(AppGrouper.outermostBundle(Self.python)?.hasSuffix("/Python3.framework/Versions/3.9/Resources/Python.app") == true)
+        #expect(groupIDs([process(10, responsible: 10, path: Self.python, arguments: ["python3", "/tmp/job.py"])])[10] == "runtime:Python")
+    }
+
+    @Test func developerToolsNobodyClaimsAreNotXcode() {
+        let ids = groupIDs([
+            process(20, responsible: 20, path: "\(Self.developer)/usr/bin/git"),
+            process(21, responsible: 21, path: "\(Self.developer)/Applications/Simulator.app/Contents/MacOS/Simulator"),
+            process(22, responsible: 21, path: "\(Self.developer)/usr/bin/git"),
+        ])
+        #expect(ids[20] == "proc:git")
+        #expect(ids[21]?.hasPrefix("bundle:") == true)
+        #expect(ids[22] == ids[21])
+    }
+}
+
 @Suite struct RetitleTests {
     @Test func followsACommandLineThatChanges() throws {
         let grouper = AppGrouper()
