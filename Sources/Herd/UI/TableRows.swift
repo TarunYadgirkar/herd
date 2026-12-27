@@ -89,6 +89,16 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
     var members: [GroupedProcess] { part ?? process.map { [$0] } ?? group.processes }
 }
 
+extension AppGroup {
+    // Nil when Herd can't read the number for any of the processes: their samples hold a zero that only means "unknown".
+    func reading(_ column: MetricColumn) -> Double? {
+        let isUnknown = processes.allSatisfy {
+            $0.sample.isUnavailable || (!$0.sample.hasDetailedCounters && (column == .energy || column == .disk))
+        }
+        return isUnknown ? nil : column.value(metrics)
+    }
+}
+
 extension MetricColumn {
     // Rounds to the precision Format shows, so rows that look identical also compare and rank identically.
     func displayed(_ value: Double) -> Double {
@@ -176,6 +186,8 @@ enum TableRowBuilder {
                 count: cluster.count,
                 isApproximate: cluster.allSatisfy(\.sample.isApproximate),
                 isSuspended: cluster.allSatisfy(\.sample.isSuspended),
+                isUnavailable: cluster.allSatisfy(\.sample.isUnavailable),
+                lacksCounters: cluster.allSatisfy { !$0.sample.hasDetailedCounters },
                 badges: TableRowItem.Badges(cluster.map(\.sample)),
                 children: cluster.map { processRow($0, group: group) }
             )

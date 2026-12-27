@@ -187,7 +187,7 @@ struct MenuBarView: View {
     }
 
     private var rankedGroups: [AppGroup] {
-        Array(store.liveGroups.sorted { metric.value($0.metrics) > metric.value($1.metrics) }.prefix(Self.rowLimit))
+        Array(store.liveGroups.sorted { ($0.reading(metric) ?? 0) > ($1.reading(metric) ?? 0) }.prefix(Self.rowLimit))
     }
 
     // Rows hold their places while the pointer is over the list, so the quit button can't land on a different app mid-click.
@@ -379,8 +379,7 @@ private struct GroupRow: View {
                         .foregroundStyle(.secondary)
                         .accessibilityLabel(processCount == 1 ? "1 process" : "\(processCount) processes")
                     Spacer(minLength: 4)
-                    HeatValue(column: metric, value: metric.value(group.metrics), isApproximate: group.hasApproximateData)
-                        .frame(width: 92)
+                    value.frame(width: 92)
                 }
                 .contentShape(Rectangle())
             }
@@ -396,6 +395,20 @@ private struct GroupRow: View {
         }
         .onHover { isHovered = $0 }
         .contextMenu { menuItems }
+    }
+
+    @ViewBuilder
+    private var value: some View {
+        if let reading = group.reading(metric) {
+            HeatValue(column: metric, value: reading, isApproximate: group.hasApproximateData)
+        } else {
+            Text("–")
+                .font(.metric)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 6)
+                .accessibilityLabel("Not available")
+        }
     }
 
     @ViewBuilder
