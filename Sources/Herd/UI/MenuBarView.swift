@@ -162,14 +162,18 @@ struct MenuBarView: View {
         VStack(spacing: 2) {
             if store.hasFirstFrame {
                 ForEach(topGroups) { group in
-                    let row = GroupRow(
+                    let isClosed = store.group(id: group.id) == nil
+                    GroupRow(
                         group: group,
                         metric: metric,
                         open: { openMain(selecting: group) },
                         quit: { quit(group) },
                         forceQuit: { forceQuit(group) }
                     )
-                    if store.group(id: group.id) == nil { row.hidden() } else { row }
+                    // Swapping in another view here would lose track of the pointer, and the list would stay held after it left.
+                    .opacity(isClosed ? 0 : 1)
+                    .allowsHitTesting(!isClosed)
+                    .accessibilityHidden(isClosed)
                 }
             } else {
                 ForEach(0..<Self.rowLimit, id: \.self) { _ in PlaceholderRow() }

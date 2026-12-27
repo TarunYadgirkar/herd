@@ -20,7 +20,7 @@ private final class OffscreenPointer {
     }
 
     func settle() {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         host.layoutSubtreeIfNeeded()
     }
 
