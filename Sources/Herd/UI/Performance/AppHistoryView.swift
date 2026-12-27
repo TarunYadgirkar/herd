@@ -14,10 +14,12 @@ struct AppHistoryView: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     AppUsageTable(rows: usage.sorted(using: sortOrder), sortOrder: $sortOrder)
-                    Text(PerformanceCopy.lightModeTraffic)
-                        .font(.captionText)
-                        .foregroundStyle(.secondary)
-                        .padding(Theme.innerPadding)
+                    if store.powerMode != .precise {
+                        Text(PerformanceCopy.lightModeTraffic)
+                            .font(.captionText)
+                            .foregroundStyle(.secondary)
+                            .padding(Theme.innerPadding)
+                    }
                 }
             }
         }

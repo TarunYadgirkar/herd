@@ -80,12 +80,10 @@ import Testing
 
     // Unplugging switches Automatic from a reading every second to one every 5 seconds.
     @Test func thePausedGraphsKeepTheirTimeScaleWhenTheIntervalChanges() {
-        let saved = UserDefaults.standard.string(forKey: PowerMode.key)
-        defer { UserDefaults.standard.set(saved, forKey: PowerMode.key) }
-        store.powerMode = .precise
+        store.use(.precise)
         for tick in 0..<200 { show(cpu: tick < 10 ? 300 : 5, after: Double(tick)) }
         store.isPaused = true
-        store.powerMode = .efficient
+        store.use(.efficient)
         let panel = InspectorView(groupID: "bundle:editor", processID: nil).frame(width: 340, height: 900)
         let text = OffscreenWindow(panel.environment(store).environment(ActionController(store: store))).spokenText
         #expect(text.contains("Peak 300%"))
