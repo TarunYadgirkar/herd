@@ -43,8 +43,9 @@ struct ActivityLedger: Sendable {
 final class ProjectTracker {
     private(set) var ledger = ActivityLedger()
 
+    // Every process counts, not only runtimes, because a quiet script can be waiting for a busy helper.
     func record(_ groups: [AppGroup], at date: Date) {
-        let samples = groups.filter(ProjectInsights.isRuntimeGroup).flatMap { $0.processes.map(\.sample) }
+        let samples = groups.flatMap { $0.processes.map(\.sample) }
         ledger = ledger.recording(samples, at: date)
     }
 }

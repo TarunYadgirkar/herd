@@ -7,8 +7,9 @@ private let claudePid: pid_t = 50
 private let herdPid: pid_t = 7
 
 private func proc(
-    _ pid: pid_t, ppid: pid_t = claudePid, responsible: pid_t = claudePid, name: String = "node", arguments: [String] = ["node"],
-    cpu: Double = 0, memory: UInt64 = 10_000_000, net: Double = 0, ports: [UInt16] = [], start: Date = Date(timeIntervalSince1970: 1)
+    _ pid: pid_t, ppid: pid_t = claudePid, responsible: pid_t = claudePid, name: String = "node", arguments: [String] = ["node", "server.js"],
+    cwd: String? = "/Users/x/app", cpu: Double = 0, memory: UInt64 = 10_000_000, net: Double = 0, ports: [UInt16] = [],
+    start: Date = Date(timeIntervalSince1970: 1)
 ) -> ProcessSample {
     var sample = ProcessSample(
         id: "\(pid)@1", pid: pid, ppid: ppid, responsiblePid: responsible, uid: getuid(), name: name, path: "/usr/local/bin/\(name)",
@@ -16,6 +17,7 @@ private func proc(
         netInBps: net, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
     )
     sample.listeningPorts = ports
+    sample.workingDirectory = cwd
     return sample
 }
 
@@ -25,6 +27,11 @@ private func group(_ id: String, project: String? = nil, bundle: String? = nil, 
         id: id, name: name ?? id, kind: bundle == nil ? .background : .apps, bundlePath: bundle, runtime: bundle == nil ? .node : nil,
         mainPid: nil, processes: processes, metrics: processes.reduce(Metrics()) { $0 + Metrics($1.sample) }, project: project
     )
+}
+
+// Titles come from the real labels, because the leftovers list matches copies by title.
+private func titled(_ samples: [ProcessSample]) -> [(ProcessSample, String)] {
+    samples.map { ($0, ScriptLabel.make(runtime: .node, arguments: $0.arguments, workingDirectory: $0.workingDirectory).title) }
 }
 
 private let claude = group("bundle:claude", bundle: "/Applications/Claude.app", name: "Claude", [(proc(claudePid, ppid: 1, responsible: claudePid, name: "Claude"), "Claude")])
@@ -104,15 +111,17 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
     @Test func measuresQuietTimeSinceLastActivityAndDropsExitedProcesses() {
         let start = Date(timeIntervalSince1970: 1_000)
         let first = ActivityLedger().recording([proc(1, cpu: 5), proc(2), proc(3, net: 4_096)], at: start)
-        let later = first.recording([proc(1), proc(2), proc(3)], at: start.addingTimeInterval(600))
+        let later = stride(from: 5.0, through: 600, by: 5).reduce(first) { ledger, seconds in
+            ledger.recording([proc(1), proc(2), proc(3)], at: start.addingTimeInterval(seconds))
+        }
         #expect(later.idle("1@1") == 600)
         #expect(later.idle("2@1") == 600)
         #expect(later.idle("3@1") == 600)
-        let latest = later.recording([proc(1, cpu: 0.6), proc(4)], at: start.addingTimeInterval(900))
+        let latest = later.recording([proc(1, cpu: 0.6), proc(4)], at: start.addingTimeInterval(605))
         #expect(latest.idle("1@1") == 0)
         #expect(latest.idle("4@1") == 0)
         #expect(latest.idle("2@1") == nil)
-        #expect(latest.entries["4@1"]?.firstSeen == start.addingTimeInterval(900))
+        #expect(latest.entries["4@1"]?.firstSeen == start.addingTimeInterval(605))
     }
 
     @Test func belowThresholdActivityStaysIdle() {
@@ -147,14 +156,14 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
 @Suite struct SafeToStopTests {
     private let copies = group("runtime:Node.js|claude", [
         (proc(600), "context7-mcp"),
-        (proc(601), "context7-mcp"),
+        (proc(601, start: Date(timeIntervalSince1970: 500)), "context7-mcp"),
         (proc(602, ppid: 1, responsible: 999), "context7-mcp"),
         (proc(603, ppid: herdPid, responsible: 999), "context7-mcp"),
         (proc(604, ppid: 1, responsible: 999, name: "launchd"), "context7-mcp"),
     ])
 
-    @Test func stopsOrphansAndLongIdleCopiesOnly() throws {
-        let result = report([copies], ledger: ledger(idle: [600: 31.0 * 60, 601: 10.0 * 60, 602: 0, 603: 0, 604: 0]))
+    @Test func stopsLongIdleOrphansAndCopiesOnly() throws {
+        let result = report([copies], ledger: ledger(idle: [600: 31.0 * 60, 601: 10.0 * 60, 602: 31.0 * 60, 603: 7_200, 604: 7_200]))
         let set = try #require(result.duplicates.first)
         let safe = Set(set.copies.filter(\.isSafeToStop).map(\.root.pid))
         #expect(safe == [600, 602])
@@ -175,5 +184,117 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         let unowned = try #require(report([copies]).unowned.first)
         #expect(unowned.isUnowned)
         #expect(!unowned.isSafeQuitTarget)
+    }
+}
+
+@Suite struct LiveSessionTests {
+    private static let hours: TimeInterval = 2 * 3_600
+    private static let packages = [("@playwright/mcp@latest", "playwright-mcp"), ("@modelcontextprotocol/server-pdf", "mcp-pdf-server"), ("desktop-commander", "desktop-commander")]
+    // npx starts as a plain node script, then npm renames it twice while it loads.
+    private static let npxStages: [@Sendable (String) -> [String]] = [
+        { ["node", "/opt/homebrew/bin/npx", "-y", $0] }, { _ in ["npm", "", "", ""] }, { ["npm exec \($0)", "", "", ""] },
+    ]
+
+    private static let sessions = group("bundle:claude-code", bundle: "/Users/x/claude.app", name: "claude", [60, 70].map {
+        (proc($0, ppid: 1, responsible: $0, name: "claude"), "claude")
+    })
+
+    // Each server starts well after the one before it, so nothing here is kept only for having started together.
+    private func npxServer(_ pid: pid_t, session: pid_t, responsible: pid_t, wrapper: [String], bin: String) -> [ProcessSample] {
+        let start = Date(timeIntervalSince1970: Double(pid) * 100)
+        let script = "/Users/x/.npm/_npx/\(bin)/node_modules/.bin/\(bin)"
+        return [
+            proc(pid, ppid: session, responsible: responsible, arguments: wrapper, start: start),
+            proc(pid + 1, ppid: pid, responsible: responsible, arguments: ["node", script], start: start),
+        ]
+    }
+
+    private func nodeReport(_ samples: [ProcessSample], idle: TimeInterval = hours, others: [AppGroup] = []) -> ProjectReport {
+        let quiet = Dictionary(uniqueKeysWithValues: samples.map { ($0.pid, idle) })
+        return report([Self.sessions, group("runtime:Node.js", titled(samples))] + others, ledger: ledger(idle: quiet))
+    }
+
+    private func leftovers(_ samples: [ProcessSample], idle: TimeInterval = hours, others: [AppGroup] = []) -> [pid_t] {
+        nodeReport(samples, idle: idle, others: others).leftovers.map(\.root.pid)
+    }
+
+    @Test(arguments: 0..<3) func keepsDifferentNpxServersOfOneSession(stage: Int) {
+        let samples = Self.packages.enumerated().flatMap { index, tool in
+            npxServer(pid_t(100 + index * 10), session: 60, responsible: 60, wrapper: Self.npxStages[stage](tool.0), bin: tool.1)
+        }
+        #expect(leftovers(samples).isEmpty)
+        #expect(nodeReport(samples).duplicates.isEmpty)
+    }
+
+    // Two Claude sessions can share one responsible process, the Claude app or the terminal both run in.
+    @Test(arguments: 0..<3) func keepsTheOnlyPlaywrightServerOfEachLiveSession(stage: Int) throws {
+        let (package, bin) = Self.packages[0]
+        let samples = [(100, 60), (200, 70)].flatMap { pid, session in
+            npxServer(pid_t(pid), session: pid_t(session), responsible: claudePid, wrapper: Self.npxStages[stage](package), bin: bin)
+        }
+        #expect(leftovers(samples).isEmpty)
+        let set = try #require(nodeReport(samples).duplicates.first)
+        #expect(set.title == "playwright-mcp")
+        #expect(set.copies.count == 2)
+    }
+
+    @Test func keepsNpxCopiesWhoseServerIsNotVisible() {
+        #expect(leftovers([proc(100, arguments: ["npm", "", ""]), proc(200, arguments: ["npm", "", ""], start: Date(timeIntervalSince1970: 500))]).isEmpty)
+    }
+
+    @Test func offersOnlyTheOlderOfTwoIdenticalCopies() {
+        #expect(leftovers([proc(100), proc(200, start: Date(timeIntervalSince1970: 500))]) == [100])
+        let (package, bin) = Self.packages[0]
+        let twice = [100, 200].flatMap { npxServer($0, session: 60, responsible: 60, wrapper: Self.npxStages[2](package), bin: bin) }
+        #expect(leftovers(twice) == [100])
+    }
+
+    // One server set up for two accounts differs only in its environment, and both copies start with the session.
+    @Test func keepsIdenticalCopiesStartedTogether() {
+        #expect(leftovers([proc(100), proc(200, start: Date(timeIntervalSince1970: 3))]).isEmpty)
+    }
+
+    @Test func keepsProgramsThatOnlyShareAFileName() {
+        let later = Date(timeIntervalSince1970: 500)
+        #expect(leftovers([
+            proc(100, arguments: ["node", "sidecars/citations_viewer/dist/mcp_entry.cjs"]),
+            proc(200, arguments: ["node", "sidecars/curated_dataset_viewer/dist/mcp_entry.cjs"], start: later),
+        ]).isEmpty)
+        #expect(leftovers([proc(100, cwd: "/Users/x/shop"), proc(200, cwd: "/Users/x/blog", start: later)]).isEmpty)
+        #expect(leftovers([
+            proc(100, arguments: ["node", "server.js", "--db", "a"]), proc(200, arguments: ["node", "server.js", "--db", "b"], start: later),
+        ]).isEmpty)
+        #expect(leftovers([proc(100, cwd: nil), proc(200, cwd: nil, start: later)]).isEmpty)
+        #expect(leftovers([proc(100, arguments: ["npm run dev", "", ""]), proc(200, arguments: ["npm run dev", "", ""], start: later)]).isEmpty)
+    }
+
+    @Test func keepsCopiesThatListenOnAPort() {
+        #expect(leftovers([proc(100, ports: [8764]), proc(200, ports: [8764], start: Date(timeIntervalSince1970: 500))]).isEmpty)
+        #expect(leftovers([proc(100, ppid: 1, responsible: 999, ports: [3000])]).isEmpty)
+        #expect(leftovers([proc(100, ppid: 1, responsible: 999), proc(101, ppid: 100, responsible: 999, ports: [3000])]).isEmpty)
+    }
+
+    @Test func offersAnOrphanOnlyOnceItHasBeenIdle() {
+        let orphan = proc(100, ppid: 1, responsible: 999)
+        #expect(leftovers([orphan], idle: 0).isEmpty)
+        #expect(leftovers([orphan], idle: 29 * 60).isEmpty)
+        #expect(leftovers([orphan], idle: 30 * 60) == [100])
+    }
+
+    // tmux and the shells in it keep running after the terminal that opened them quits.
+    @Test func keepsWorkWhoseParentIsStillRunning() {
+        let tmux = group("proc:tmux", [(proc(80, ppid: 1, responsible: 999, name: "tmux"), "tmux"), (proc(81, ppid: 80, responsible: 999, name: "zsh"), "zsh")])
+        #expect(leftovers([proc(100, ppid: 81, responsible: 999)], others: [tmux]).isEmpty)
+    }
+
+    @MainActor @Test func keepsAnOrphanWhoseHelperIsBusy() {
+        let quiet = group("runtime:Python", [(proc(100, ppid: 1, responsible: 999, name: "python3"), "encode.py")])
+        let busy = group("proc:ffmpeg", [(proc(101, ppid: 100, responsible: 999, name: "ffmpeg", cpu: 300), "ffmpeg")])
+        let tracker = ProjectTracker()
+        for second in stride(from: 0.0, through: Self.hours, by: 5) {
+            tracker.record([quiet, busy], at: Date(timeIntervalSince1970: second))
+        }
+        #expect(report([quiet, busy], ledger: tracker.ledger).leftovers.isEmpty)
+        #expect(report([quiet], ledger: tracker.ledger).leftovers.map(\.root.pid) == [100])
     }
 }

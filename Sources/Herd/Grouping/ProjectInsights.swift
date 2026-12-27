@@ -36,17 +36,33 @@ struct ProcessCopy: Identifiable, Sendable {
     let idle: TimeInterval?
     let isOrphan: Bool
     let isProtected: Bool
-    var isSessionKeeper = false
+    // The folder and full command line it runs, or nil when Herd can't tell.
+    var command: [String]?
+    var isListening = false
+    var isSessionKeeper = true
 
     var root: ProcessSample { members[0].sample }
     var id: String { root.id }
     var memory: UInt64 { members.reduce(0) { $0 + $1.sample.memoryBytes } }
-    var session: pid_t { root.responsiblePid != root.pid ? root.responsiblePid : root.ppid }
+    // Sessions can share a responsible process (the Claude app, one terminal), so only the parent tells them apart.
+    // A copy launchd has taken over has no session left to share.
+    var session: pid_t { root.ppid > 1 ? root.ppid : root.pid }
     // A quiet server can still belong to a live session that will call it again, so the newest copy per session
-    // is never offered; only copies whose session is gone, or idle extras inside one session, are.
+    // is never offered; only idle copies whose session is gone, or idle extras inside one session, are. An orphan whose
+    // parent still runs belongs to something meant to outlive its launcher, such as tmux.
     var isSafeToStop: Bool {
-        guard !isProtected else { return false }
-        return isOrphan || (!isSessionKeeper && (idle ?? 0) >= IdleLevel.idleThreshold)
+        guard !isProtected, !isListening, (idle ?? 0) >= IdleLevel.idleThreshold else { return false }
+        return (isOrphan && root.ppid <= 1) || !isSessionKeeper
+    }
+
+    private static let startupWindow: TimeInterval = 60
+
+    // Copies a session starts together are all in use, such as one server set up for two accounts. Only one started later
+    // can be a restart that left this one behind.
+    func isReplaced(by newer: ProcessCopy) -> Bool {
+        guard let start = root.startTime, let newerStart = newer.root.startTime,
+              newerStart.timeIntervalSince(start) > Self.startupWindow else { return false }
+        return newer.session == session && command != nil && newer.command == command
     }
 }
 
@@ -97,6 +113,7 @@ struct ProjectReport: Sendable {
 enum ProjectInsights {
     private static let runtimeGroupPrefix = "runtime:"
     private static let wrapperPrefixes = ["npm exec ", "npx "]
+    private static let wrapperScripts: Set<String> = ["npm", "npx", "npm-cli.js", "npx-cli.js"]
 
     static func isRuntimeGroup(_ group: AppGroup) -> Bool {
         group.project != nil || group.id.hasPrefix(runtimeGroupPrefix)
@@ -125,13 +142,12 @@ enum ProjectInsights {
             .sorted { $0.totalMemory == $1.totalMemory ? $0.key < $1.key : $0.totalMemory > $1.totalMemory }
     }
 
-    // Copies arrive oldest first, so the last one seen per session is that session's newest.
+    // Copies arrive oldest first. Different programs can share a name, so only a newer copy of the same command makes an
+    // older one an extra.
     private static func markSessionKeepers(_ copies: [ProcessCopy]) -> [ProcessCopy] {
-        let newestPerSession = Dictionary(copies.enumerated().map { ($0.element.session, $0.offset) }, uniquingKeysWith: { _, later in later })
-        let keepers = Set(newestPerSession.values)
-        return copies.enumerated().map { index, copy in
+        copies.enumerated().map { index, copy in
             var marked = copy
-            marked.isSessionKeeper = keepers.contains(index)
+            marked.isSessionKeeper = !copies[(index + 1)...].contains(where: copy.isReplaced)
             return marked
         }
     }
@@ -153,9 +169,11 @@ enum ProjectInsights {
         sample.responsiblePid != sample.pid && sample.responsiblePid > 0 && !livePids.contains(sample.responsiblePid)
     }
 
+    // npx starts as "node …/bin/npx", renames itself to "npm" while it loads, then to "npm exec …".
     static func isWrapper(_ sample: ProcessSample) -> Bool {
         guard let first = sample.arguments.first else { return false }
-        return wrapperPrefixes.contains { first.hasPrefix($0) }
+        if first == "npm" || wrapperPrefixes.contains(where: first.hasPrefix) { return true }
+        return ScriptLabel.script(in: sample.arguments).map { wrapperScripts.contains(($0 as NSString).lastPathComponent) } ?? false
     }
 
     static func compactDuration(_ seconds: TimeInterval) -> String {
@@ -171,6 +189,7 @@ private struct Context {
     let byPid: [pid_t: ProcessSample]
     let groupByPid: [pid_t: AppGroup]
     let livePids: Set<pid_t>
+    let childrenByParent: [pid_t: [ProcessSample]]
     let ledger: ActivityLedger
     let selfPid: pid_t
 
@@ -186,6 +205,7 @@ private struct Context {
         self.byPid = byPid
         self.groupByPid = groupByPid
         livePids = Set(byPid.keys)
+        childrenByParent = Dictionary(grouping: byPid.values, by: \.ppid)
         self.ledger = ledger
         self.selfPid = selfPid
     }
@@ -216,8 +236,10 @@ private struct Context {
     private func makeCopy(root: GroupedProcess, group: AppGroup, children: [pid_t: [(AppGroup, GroupedProcess)]]) -> ProcessCopy {
         let tree = [root] + descendants(of: root.sample.pid, children: children)
         let directChild = children[root.sample.pid]?.map(\.1).min { $0.sample.pid < $1.sample.pid }
-        let title = ProjectInsights.isWrapper(root.sample) ? directChild?.title ?? root.title : root.title
+        let server = ProjectInsights.isWrapper(root.sample) ? directChild : root
+        let title = server?.title ?? root.title
         let samples = tree.map(\.sample)
+        let family = family(of: root.sample)
         return ProcessCopy(
             title: title,
             key: ProjectInsights.normalizedName(title),
@@ -225,10 +247,23 @@ private struct Context {
             groupID: group.id,
             projectName: group.project.map { ($0 as NSString).lastPathComponent },
             launcher: launcher(for: root.sample),
-            idle: idle(samples),
+            idle: idle(family),
             isOrphan: ProjectInsights.isOrphan(root.sample, livePids: livePids),
-            isProtected: samples.contains(where: isProtected)
+            isProtected: samples.contains(where: isProtected),
+            command: server.flatMap { command($0.sample) },
+            isListening: family.contains { !$0.listeningPorts.isEmpty }
         )
+    }
+
+    // A process that renamed itself blanks its other arguments, and a bare interpreter reads its program from elsewhere.
+    private func command(_ sample: ProcessSample) -> [String]? {
+        guard let folder = sample.workingDirectory, sample.arguments.dropFirst().contains(where: { !$0.isEmpty }) else { return nil }
+        return [folder] + sample.arguments
+    }
+
+    // Helpers that aren't runtimes (a shell, ffmpeg, a browser) aren't members of the copy, but their work is its work.
+    private func family(of sample: ProcessSample) -> [ProcessSample] {
+        [sample] + (childrenByParent[sample.pid] ?? []).flatMap(family)
     }
 
     private func descendants(of pid: pid_t, children: [pid_t: [(AppGroup, GroupedProcess)]]) -> [GroupedProcess] {
