@@ -198,6 +198,20 @@ import Testing
         #expect(copies[1].isStopped)
     }
 
+    // macOS starts a login item itself, so nothing leads from it back to the app.
+    @Test func quittingAPausedAppResumesItsLoginItem() throws {
+        let app = try Sleeper.unbundledApp()
+        for pid in [app.pid, server.pid] { kill(pid, SIGSTOP) }
+        while !app.isStopped || !server.isStopped { usleep(10_000) }
+        let main = try app.sample(name: "Editor", path: "/Applications/Editor.app/Contents/MacOS/Editor")
+        let agent = try server.sample(name: "Agent", path: "/Applications/Editor.app/Contents/Library/LoginItems/Agent.app/Contents/MacOS/Agent")
+        let group = try #require(AppGrouper().group([main, agent], regularAppPids: [app.pid]).first)
+        store.show([group])
+        actions.request(.quit, on: group)
+        #expect(app.quitItself(within: 3))
+        #expect(!server.isStopped)
+    }
+
     @Test func anAppPausedSinceTheLastReadingStillQuits() throws {
         let app = try Sleeper.unbundledApp()
         store.show([try editor([app.pid])])

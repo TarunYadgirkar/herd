@@ -109,10 +109,14 @@ enum ProcessActions {
     static func perform(_ action: ProcessAction, on group: AppGroup) -> ActionOutcome {
         if action == .quit, let app = runningApp(for: group) {
             // A stopped app can't handle the Quit Apple Event. It may have been stopped since the last reading, so macOS is asked.
-            let main = group.processes.filter { $0.sample.pid == app.processIdentifier }.map(\.id)
-            let quitting = AlertAction.quitTarget(in: group, processIDs: main)?.processes.map(\.sample) ?? []
-            quitting.filter { KernelProcessList.process($0.pid)?.isStopped == true && isStillRunning($0) }
-                .forEach { kill($0.pid, SIGCONT); PauseLedger.forget($0) }
+            // Another copy of the app, with what it started, stays paused.
+            let copies = group.processes.map(\.sample).filter { $0.path == group.executablePath }.map(\.pid)
+            for sample in group.processes.map(\.sample) where KernelProcessList.process(sample.pid)?.isStopped == true && isStillRunning(sample) {
+                let owners = MCPActionTools.ancestors(of: sample.pid).intersection(copies)
+                guard owners.isEmpty || owners.contains(app.processIdentifier) else { continue }
+                kill(sample.pid, SIGCONT)
+                PauseLedger.forget(sample)
+            }
             if app.terminate() { return ActionOutcome(succeeded: 1, protectedNames: [], deniedNames: [], goneNames: []) }
         }
         if action == .forceQuit, let app = runningApp(for: group) {
