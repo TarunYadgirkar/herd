@@ -229,7 +229,8 @@ private struct RemoteSettings: View {
                 SettingsFooter(acceptReports && reportHost == nil
                     ? "Connect Tailscale on this Mac to get a report address."
                     : "In Shortcuts on the device, add Get Battery Level, then Get Contents of URL with the copied address and the battery level on the end. "
-                        + "Run it from an automation. Add &kind=watch for a Watch.")
+                        + "Run it from an automation. After the level, add &kind=watch for a Watch or &kind=ipad for an iPad. "
+                        + "Give a second iPhone its own name in the address.")
             }
         }
     }
