@@ -109,6 +109,27 @@ import Testing
         }
         #expect(charged < worker.cpuSeconds / 2)
     }
+
+    @Test func timeSpentWaitingForAReadingCountsTowardsItsRate() async throws {
+        var stall: TimeInterval = 0
+        let sampler = ProcessSampler { buffer in
+            Thread.sleep(forTimeInterval: stall)
+            return KernelProcessList.all(reusing: &buffer)
+        }
+        let child = try spawnChild("/usr/bin/yes")
+        defer {
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
+        }
+        let before = try await sampleUntilBusy(sampler) { $0.pid == child }
+        let firstRead = try #require(sampler.readAt)
+        stall = 2
+        let after = try #require(sampler.sample().first { $0.pid == child })
+        let elapsed = Double(try #require(sampler.readAt) - firstRead) / 1_000_000_000
+        let used = after.cpuSeconds - before.cpuSeconds
+        // The daily totals multiply the rate by this elapsed time, so together they have to give back what was used.
+        #expect(abs(after.cpuPercent / 100 * elapsed - used) < used / 10)
+    }
 }
 
 // Reading a process while the kernel is halfway through counting its I/O has returned 18446744073709535232 bytes written.

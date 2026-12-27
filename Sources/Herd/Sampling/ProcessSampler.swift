@@ -82,6 +82,7 @@ final class ProcessSampler {
     private var staticCache: [ProcessKey: StaticInfo] = [:]
     private var previous: [ProcessKey: Seen] = [:]
     private var lastTick: Tick?
+    private(set) var readAt: UInt64?
     private var kinfoBuffer: [kinfo_proc] = []
     private var ports: [ProcessKey: [UInt16]] = [:]
     private var tick = 0
@@ -129,27 +130,30 @@ final class ProcessSampler {
         }
     }
 
+    // Any call here can wait: on a busy Mac the process list alone has taken 6 s. So each reading carries its own time, or a
+    // long wait's worth of CPU would be divided by one short tick.
     func sample(extras: ProcessExtras = ProcessExtras()) -> [ProcessSample] {
         let now = Tick(uptime: DispatchTime.now().uptimeNanoseconds, date: Date())
         let kernelList = listProcesses(&kinfoBuffer)
         var readings = [Reading?](repeating: nil, count: kernelList.count)
         var unreadable: [Int] = []
         for (index, proc) in kernelList.enumerated() {
-            let direct = proc.pid == Self.kernelPid ? nil : readDirect(proc.pid, now: now.uptime)
+            let direct = proc.pid == Self.kernelPid ? nil : readDirect(proc.pid)
             if let direct { readings[index] = direct } else { unreadable.append(index) }
         }
-        fillUnreadable(unreadable, of: kernelList, into: &readings, now: now.uptime)
+        readAt = DispatchTime.now().uptimeNanoseconds
+        fillUnreadable(unreadable, of: kernelList, into: &readings)
         let samples = buildSamples(kernelList, readings: readings, extras: extras)
         lastTick = now
         return samples
     }
 
     // The root helper gives the same exact counters Herd reads for its own processes; top only stands in when the helper can't answer.
-    private func fillUnreadable(_ indices: [Int], of kernelList: [KernelProcess], into readings: inout [Reading?], now: UInt64) {
+    private func fillUnreadable(_ indices: [Int], of kernelList: [KernelProcess], into readings: inout [Reading?]) {
         guard !indices.isEmpty else { return }
         if let helped = helper.usage(for: indices.map { kernelList[$0].pid }) {
             if top.isActive { top.stop() }
-            for index in indices { readings[index] = helped[kernelList[index].pid].map { reading($0, now: now) } }
+            for index in indices { readings[index] = helped.usages[kernelList[index].pid].map { reading($0, at: helped.readAt) } }
             return
         }
         if isDetailVisible { top.start() }
@@ -161,14 +165,14 @@ final class ProcessSampler {
         Reading(counters: nil, reported: usage, memory: usage.footprint, threads: usage.threads)
     }
 
-    private func reading(_ usage: RawUsage, now: UInt64) -> Reading {
+    private func reading(_ usage: RawUsage, at time: UInt64) -> Reading {
         let counters = Counters(
             cpuNanos: UInt64(Double(usage.cpuTicks) * ticksToNanos),
             energyNanojoules: usage.energyNanojoules,
             idleWakeups: usage.idleWakeups,
             diskRead: usage.diskRead,
             diskWrite: Self.bytesWritten(usage.diskWrite),
-            time: now
+            time: time
         )
         return Reading(counters: counters, reported: nil, memory: usage.footprint, threads: Int(usage.threads), compressed: usage.compressed)
     }
@@ -297,13 +301,14 @@ final class ProcessSampler {
         sample.diskWriteBps = Double(current.diskWrite.saturatingSub(last.diskWrite)) / seconds
     }
 
-    private func readDirect(_ pid: pid_t, now: UInt64) -> Reading? {
+    private func readDirect(_ pid: pid_t) -> Reading? {
         var usage = rusage_info_v6()
         let status = withUnsafeMutablePointer(to: &usage) { pointer in
             pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
                 proc_pid_rusage(pid, RUSAGE_INFO_V6, $0)
             }
         }
+        let readAt = DispatchTime.now().uptimeNanoseconds
         guard status == 0 else { return nil }
         let ticks = usage.ri_user_time &+ usage.ri_system_time
         let childTicks = usage.ri_child_user_time &+ usage.ri_child_system_time
@@ -313,7 +318,7 @@ final class ProcessSampler {
             idleWakeups: usage.ri_pkg_idle_wkups,
             diskRead: usage.ri_diskio_bytesread,
             diskWrite: Self.bytesWritten(usage.ri_diskio_byteswritten),
-            time: now
+            time: readAt
         )
         return Reading(
             counters: counters, childCpuNanos: UInt64(Double(childTicks) * ticksToNanos), reported: nil,
