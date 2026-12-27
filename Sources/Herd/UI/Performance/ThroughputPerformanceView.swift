@@ -74,8 +74,14 @@ struct ThroughputPerformanceView: View {
         PerformanceChart(
             title: "Throughput",
             series: [
-                ChartSeries(name: kind.inName, color: ChartPalette.download, values: context.values { kind.inRate($0) }),
-                ChartSeries(name: kind.outName, color: ChartPalette.upload, values: context.values { kind.outRate($0) }, direction: -1),
+                ChartSeries(
+                    name: kind.inName, color: ChartPalette.download, values: context.values { kind.inRate($0) },
+                    recordedPeak: context.peak { kind.inRate($0) }
+                ),
+                ChartSeries(
+                    name: kind.outName, color: ChartPalette.upload, values: context.values { kind.outRate($0) }, direction: -1,
+                    recordedPeak: context.peak { kind.outRate($0) }
+                ),
             ],
             unit: .rate,
             context: context,

@@ -14,7 +14,7 @@ struct GPUPerformanceView: View {
             )
             PerformanceChart(
                 title: "GPU usage",
-                series: [ChartSeries(name: "GPU", color: ChartPalette.primary, values: context.values(\.gpu))],
+                series: [ChartSeries(name: "GPU", color: ChartPalette.primary, values: context.values(\.gpu), recordedPeak: context.peak(\.gpu))],
                 unit: .fraction,
                 context: context,
                 yDomain: 0...1

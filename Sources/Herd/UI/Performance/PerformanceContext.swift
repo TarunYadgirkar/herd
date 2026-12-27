@@ -38,7 +38,7 @@ struct PerformanceContext {
     }
 
     func peak(_ value: (SystemPoint) -> Double?) -> Double? {
-        points.compactMap(value).max()
+        points.map(\.atPeak).compactMap(value).max()
     }
 }
 
