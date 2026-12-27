@@ -85,7 +85,8 @@ private func makeProject(_ root: URL, marker: String) throws {
 }
 
 @Suite(.serialized) struct PauseRecoveryTests {
-    @Test func resumesProcessesHerdPausedWhenAskedToRecover() async throws {
+    // The list of paused processes is shared, so this must not wait where another test that pauses something could run.
+    @MainActor @Test func resumesProcessesHerdPausedWhenAskedToRecover() throws {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/bin/sleep")
         child.arguments = ["30"]
@@ -95,10 +96,10 @@ private func makeProject(_ root: URL, marker: String) throws {
         let kernel = try #require(KernelProcessList.process(pid))
         let target = sample(pid: pid, name: "sleep", path: "/bin/sleep", arguments: ["sleep", "30"], cwd: nil, startTime: kernel.startTime)
         #expect(ProcessActions.perform(.suspend, on: target).succeeded == 1)
-        try await Task.sleep(for: .milliseconds(100))
+        usleep(100_000)
         #expect(KernelProcessList.process(pid)?.isStopped == true)
         #expect(PauseLedger.resumeAll() == 1)
-        try await Task.sleep(for: .milliseconds(100))
+        usleep(100_000)
         #expect(KernelProcessList.process(pid)?.isStopped == false)
     }
 }
