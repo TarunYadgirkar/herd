@@ -84,22 +84,33 @@ import Testing
         #expect(charged < worker.cpuSeconds / 2)
     }
 
-    // The parent has the child's CPU as soon as it reaps it, which can be after the list was taken but before either is read.
-    @Test func cpuOfAChildThatEndsWhileTheListIsReadIsNotChargedAgain() async throws {
+    enum Moment { case listTaken, parentRead, childRead }
+
+    // The parent has the child's CPU as soon as it reaps it, which can be at any point after the list was taken.
+    @Test(arguments: [Moment.listTaken, .parentRead, .childRead])
+    func cpuOfAChildThatEndsDuringATickIsNotChargedAgain(moment: Moment) async throws {
         var ending: pid_t?
+        func pass(_ current: Moment) {
+            guard current == moment, let child = ending else { return }
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
+            ending = nil
+        }
+        let child = try spawnChild("/usr/bin/yes")
         let sampler = ProcessSampler(listProcesses: { buffer in
             let list = KernelProcessList.all(reusing: &buffer)
-            if let child = ending {
-                kill(child, SIGKILL)
-                waitpid(child, nil, 0)
-                ending = nil
-            }
-            return list
+            pass(.listTaken)
+            // Children first, so that only the sampler's own order reads the parent before them.
+            return list.sorted { $0.startTime > $1.startTime }
+        }, readUsage: { pid, usage in
+            if pid == getpid() { pass(.parentRead) }
+            if pid == child { pass(.childRead) }
+            return proc_pid_rusage(pid, RUSAGE_INFO_V6, usage)
         })
-        let child = try spawnChild("/usr/bin/yes")
         let worker = try await sampleUntilBusy(sampler) { $0.pid == child }
         #expect(try cpuCharged(by: sampler) { ending = child } < worker.cpuSeconds / 2)
         #expect(try cpuCharged(by: sampler) {} < worker.cpuSeconds / 2)
+        #expect(ending == nil)
     }
 
     // Terminal starts each shell through login, which runs as root. Herd can't read it without the helper, and the helper
