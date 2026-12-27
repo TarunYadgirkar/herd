@@ -55,6 +55,16 @@ private func listenOnAnyPort() throws -> (socket: Int32, port: UInt16) {
         #expect(found["note"]?.string?.contains("can't check 1 process") == true)
     }
 
+    @Test func doesNotSayAHeldPortMayBeInUse() throws {
+        let (socket, port) = try listenOnAnyPort()
+        defer { close(socket) }
+        let found = try MCPReadTools.findProcesses(
+            try snapshot(of: getpid(), 1), arguments: ["port": .number(Double(port)), "query": "no such name"]
+        )
+        #expect(found["matches"] == 0)
+        #expect(found["note"] == nil)
+    }
+
     @Test func doesNotCountAnEndedProcessAsUnchecked() throws {
         let ended = Process()
         ended.executableURL = URL(fileURLWithPath: "/bin/sleep")

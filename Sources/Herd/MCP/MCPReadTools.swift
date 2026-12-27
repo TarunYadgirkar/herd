@@ -303,8 +303,8 @@ enum MCPReadTools {
         }
         let limit = limit(arguments)
         var result: [String: JSONValue] = ["matches": .number(Double(found.count)), "processes": .array(Array(found.prefix(limit)))]
-        if found.isEmpty, let unchecked = holders?.unchecked, unchecked > 0 {
-            let processes = unchecked == 1 ? "1 process" : "\(unchecked) processes"
+        if let holders, holders.pids.isEmpty, holders.unchecked > 0 {
+            let processes = holders.unchecked == 1 ? "1 process" : "\(holders.unchecked) processes"
             result["note"] = .string("Herd can't check \(processes) run by macOS or another user, so the port may still be in use.")
         }
         return .object(result)
