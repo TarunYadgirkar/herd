@@ -16,6 +16,7 @@ final class AppGrouper {
         let title: String
         let subtitle: String?
         let path: String
+        var arguments: [String] = []
     }
 
     private static let systemPrefixes = [
@@ -50,8 +51,9 @@ final class AppGrouper {
         var nextAssignments: [String: Assignment] = [:]
         nextAssignments.reserveCapacity(samples.count)
         let assigned = samples.map { sample in
-            let cached = assignments[sample.id].flatMap { $0.path == sample.path ? $0 : nil }
-            let assignment = cached ?? assign(sample, byPid: byPid)
+            let cached = assignments[sample.id].flatMap { $0.path == sample.path && $0.arguments == sample.arguments ? $0 : nil }
+            var assignment = cached ?? assign(sample, byPid: byPid)
+            assignment.arguments = sample.arguments
             nextAssignments[sample.id] = assignment
             return (sample, assignment)
         }
@@ -87,7 +89,9 @@ final class AppGrouper {
         if let parentBundle = responsibleBundle(for: sample, ownBundle: ownBundle, byPid: byPid) {
             return makeAssignment(.bundle(parentBundle), title: sample.name, path: sample.path)
         }
-        if let ownBundle { return makeAssignment(.bundle(ownBundle), title: sample.name, path: sample.path) }
+        if let ownBundle, Self.isPrimaryBinary(sample.path, of: ownBundle) || !sample.path.hasPrefix("\(ownBundle)/Contents/Developer/") {
+            return makeAssignment(.bundle(ownBundle), title: sample.name, path: sample.path)
+        }
         return makeAssignment(.standalone(sample.name), title: sample.name, path: sample.path)
     }
 
@@ -276,8 +280,12 @@ final class AppGrouper {
         return candidates.map(\.pid).min()
     }
 
+    private static let xcodePython = ".app/Contents/Developer/Library/Frameworks/Python3.framework/"
+
+    // /usr/bin/python3 runs the Python.app inside Xcode for anyone who asks, so that copy isn't part of Xcode.
     static func outermostBundle(_ path: String) -> String? {
-        guard let range = path.range(of: ".app/") else {
+        let start = path.range(of: xcodePython)?.upperBound ?? path.startIndex
+        guard let range = path.range(of: ".app/", range: start..<path.endIndex) else {
             return path.hasSuffix(".app") ? path : nil
         }
         return String(path[..<range.upperBound].dropLast())

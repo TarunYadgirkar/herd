@@ -69,7 +69,7 @@ enum MCPActionTools {
 
     static func stopLeftovers(snapshot: MCPSnapshot) throws -> JSONValue {
         let leftovers = ProjectInsights.report(groups: snapshot.groups, ledger: snapshot.ledger).leftovers
-        guard !leftovers.isEmpty else { return ["done": true, "stopped": [], "message": "Nothing is idle or orphaned right now."] }
+        guard !leftovers.isEmpty else { return ["done": true, "stopped": [], "message": "Nothing is safe to stop right now."] }
         let title = leftovers.count == 1 ? "1 leftover" : "\(leftovers.count) leftovers"
         var result = try finish(ProcessActions.perform(.quit, on: leftovers.flatMap(\.members).map(\.sample)), .quit, name: title)
         if case .object(var fields) = result {

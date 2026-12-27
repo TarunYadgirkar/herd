@@ -57,9 +57,9 @@ enum MCPReportTools {
 
     private static func reason(_ copy: ProcessCopy) -> String {
         if copy.isProtected { return "Part of Herd or macOS, so it is never stopped." }
-        if copy.isOrphan { return "The app that started it has quit." }
-        if copy.isSessionKeeper { return "The newest copy in its session, which may still call it." }
-        return copy.isSafeToStop ? "An idle extra copy in a session that has a newer one." : "Used recently."
+        if copy.isListening { return "It is waiting for connections, so something may still use it." }
+        guard copy.hasLostItsSession else { return "A session may still use it." }
+        return copy.isSafeToStop ? "The app that started it has quit." : "The app that started it has quit, but it has not been idle for 30 minutes."
     }
 
     // MARK: Energy
