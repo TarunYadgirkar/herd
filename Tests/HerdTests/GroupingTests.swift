@@ -108,6 +108,23 @@ import Testing
         #expect(title(.python, ["python3", "-u", "-c", "import x", "-m", "y"]) == "inline code")
     }
 
+    @Test func looksPastTheValueOfAnOption() {
+        let title = { (runtime: Runtime, arguments: [String]) in ScriptLabel.make(runtime: runtime, arguments: arguments, workingDirectory: nil).title }
+        for option in ["--add-opens", "--add-exports", "--add-reads", "--add-modules", "--limit-modules", "--patch-module", "--module-path", "-p", "--class-path"] {
+            #expect(title(.java, ["java", option, "java.base/java.lang=ALL-UNNAMED", "-jar", "/opt/app.jar"]) == "app.jar")
+        }
+        #expect(title(.java, ["java", "--module-path", "mods", "-m", "com.app/com.app.Main"]) == "-m com.app/com.app.Main")
+        for option in ["--input-type", "--env-file", "--env-file-if-exists", "-C", "--disable-warning"] {
+            #expect(title(.node, ["node", option, "value", "-e", "1+1"]) == "inline code")
+        }
+        #expect(title(.ruby, ["ruby", "-I", "lib", "-e", "1"]) == "inline code")
+        #expect(title(.ruby, ["ruby", "-C", "app", "-e", "1"]) == "inline code")
+        #expect(title(.perl, ["perl", "-I", "lib", "-e", "1"]) == "inline code")
+        // Python's -I and Perl's -C take no value.
+        #expect(title(.python, ["python3", "-I", "train.py", "-c", "config.yaml"]) == "train.py")
+        #expect(title(.perl, ["perl", "-C", "report.pl", "-e"]) == "report.pl")
+    }
+
     @Test func skipsFlagsThatTakeValues() {
         let label = ScriptLabel.make(runtime: .node, arguments: ["node", "--require", "ts-node/register", "server.ts"], workingDirectory: nil)
         #expect(label.title == "server.ts")
@@ -133,6 +150,15 @@ import Testing
         #expect(title(["node", "/x/lib/node_modules/npm/bin/npx-cli.js", "@playwright/mcp@latest", "--browser", "chrome"]) == "@playwright/mcp")
         #expect(title(["node", "/opt/homebrew/bin/npx"]) == "npx")
         #expect(title(["npm", "", "", ""]) == "npm")
+    }
+
+    @Test func neverNamesNpxByAnOptionsValueOrAnAddress() {
+        let title = { (arguments: [String]) in
+            ScriptLabel.make(runtime: .node, arguments: ["node", "/opt/homebrew/bin/npx"] + arguments, workingDirectory: nil).title
+        }
+        #expect(title(["--registry", "https://user:tok3n@npm.example.com/", "pkg"]) == "npx")
+        #expect(title(["-y", "-c", "server --token abc"]) == "npx")
+        #expect(title(["git+https://user:tok3n@example.com/pkg.git"]) == "npx")
     }
 
     @Test func labelsJavaByJarOrClassName() {

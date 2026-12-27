@@ -173,7 +173,7 @@ enum ProjectInsights {
     static func isWrapper(_ sample: ProcessSample) -> Bool {
         guard let first = sample.arguments.first else { return false }
         if first == "npm" || wrapperPrefixes.contains(where: first.hasPrefix) { return true }
-        return ScriptLabel.script(in: sample.arguments).map { wrapperScripts.contains(($0 as NSString).lastPathComponent) } ?? false
+        return ScriptLabel.script(in: sample.arguments, runtime: .node).map { wrapperScripts.contains(($0 as NSString).lastPathComponent) } ?? false
     }
 
     static func compactDuration(_ seconds: TimeInterval) -> String {

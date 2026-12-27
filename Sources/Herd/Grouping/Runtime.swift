@@ -40,31 +40,41 @@ struct ScriptLabel: Equatable, Sendable {
     let title: String
     let location: String?
 
-    private static let flagsWithValue: Set<String> = ["-W", "-X", "--require", "-r", "--import", "--loader", "-cp", "-classpath", "--inspect-port", "--conditions"]
+    private static let flagsWithValue: Set<String> = [
+        "-W", "-X", "--require", "-r", "--import", "--loader", "--experimental-loader", "--inspect-port", "--conditions", "--input-type",
+        "--env-file", "--env-file-if-exists", "--disable-warning", "-cp", "-classpath", "--class-path", "--module-path", "--upgrade-module-path",
+        "--add-modules", "--limit-modules", "--add-opens", "--add-exports", "--add-reads", "--patch-module", "--enable-native-access",
+    ]
+    // These letters stand alone in other languages, such as Python's -I.
+    private static let ownFlagsWithValue: [Runtime: Set<String>] = [.node: ["-C"], .ruby: ["-C", "-E", "-I"], .perl: ["-I"], .java: ["-p"]]
     private static let npxScripts: Set<String> = ["npx", "npx-cli.js"]
+    // Any other option may be followed by a value, and a value or an address can hold a password.
+    private static let npxFlagsWithoutValue: Set<String> = ["-y", "--yes", "-q", "--quiet"]
 
     static func make(runtime: Runtime, arguments: [String], workingDirectory: String?) -> ScriptLabel {
         let args = arguments.dropFirst().filter { !$0.isEmpty }
         let folder = workingDirectory.map(abbreviate)
         if let renamed = renamedTitle(arguments) { return ScriptLabel(title: renamed, location: folder) }
         // Every option after the script's name belongs to the script, not to Python or Node.
-        let scriptIndex = firstPositional(args)
+        let scriptIndex = firstPositional(args, runtime: runtime)
         let options = args[..<(scriptIndex ?? args.endIndex)]
         if let module = value(after: "-m", in: args, options: options) { return ScriptLabel(title: "-m \(module)", location: folder) }
         if options.contains("-c") || options.contains("-e") || options.contains("--eval") { return ScriptLabel(title: "inline code", location: folder) }
         if runtime == .java, let jar = value(after: "-jar", in: args, options: options) { return fromPath(jar, workingDirectory: workingDirectory) }
         guard let scriptIndex else { return ScriptLabel(title: "interactive", location: folder) }
         let script = args[scriptIndex]
-        if npxScripts.contains((script as NSString).lastPathComponent), let package = args[(scriptIndex + 1)...].first(where: { !$0.hasPrefix("-") }) {
+        if npxScripts.contains((script as NSString).lastPathComponent),
+           let package = args[(scriptIndex + 1)...].first(where: { !npxFlagsWithoutValue.contains($0) }),
+           !package.hasPrefix("-"), !package.contains("://") {
             return ScriptLabel(title: withoutVersion(package), location: folder)
         }
         if runtime == .java { return ScriptLabel(title: script.split(separator: ".").last.map(String.init) ?? script, location: folder) }
         return fromPath(script, workingDirectory: workingDirectory)
     }
 
-    static func script(in arguments: [String]) -> String? {
+    static func script(in arguments: [String], runtime: Runtime) -> String? {
         let args = arguments.dropFirst().filter { !$0.isEmpty }
-        return firstPositional(args).map { args[$0] }
+        return firstPositional(args, runtime: runtime).map { args[$0] }
     }
 
     // Tools like npx overwrite their argv with a readable title ("npm exec @playwright/mcp@latest") and blank the rest.
@@ -87,11 +97,11 @@ struct ScriptLabel: Equatable, Sendable {
         return args[index + 1]
     }
 
-    private static func firstPositional(_ args: [String]) -> Int? {
+    private static func firstPositional(_ args: [String], runtime: Runtime) -> Int? {
         var skipNext = false
         for (index, arg) in args.enumerated() {
             if skipNext { skipNext = false; continue }
-            if flagsWithValue.contains(arg) { skipNext = true; continue }
+            if flagsWithValue.contains(arg) || ownFlagsWithValue[runtime]?.contains(arg) == true { skipNext = true; continue }
             if arg.hasPrefix("-") { continue }
             return index
         }
