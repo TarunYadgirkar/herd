@@ -4,11 +4,11 @@ import HerdMCPKit
 import Testing
 @testable import Herd
 
-private func snapshot(of pids: pid_t...) throws -> MCPSnapshot {
+private func snapshot(of pids: pid_t..., savedPorts: [UInt16] = []) throws -> MCPSnapshot {
     var samples = ProcessSampler().sample().filter { pids.contains($0.pid) }
     try #require(samples.count == pids.count)
     // The table only tracks ports for dev tools, so an app or a part of macOS arrives here with none.
-    for index in samples.indices { samples[index].listeningPorts = [] }
+    for index in samples.indices { samples[index].listeningPorts = savedPorts }
     let group = AppGroup(
         id: "test", name: "Test", kind: .background, bundlePath: nil, runtime: nil,
         mainPid: nil, processes: samples.map { GroupedProcess(sample: $0, title: $0.name, subtitle: nil) }, metrics: Metrics(), project: nil
@@ -44,7 +44,9 @@ private func listenOnAnyPort() throws -> (socket: Int32, port: UInt16) {
         let (socket, port) = try listenOnAnyPort()
         defer { close(socket) }
         let state = try snapshot(of: getpid())
-        #expect(try MCPReadTools.findProcesses(state, arguments: ["port": .number(Double(port))])["matches"] == 1)
+        let found = try MCPReadTools.findProcesses(state, arguments: ["port": .number(Double(port))])
+        guard case .array(let processes)? = found["processes"] else { Issue.record("no processes"); return }
+        #expect(processes.map { $0["pid"] } == [.number(Double(getpid()))])
         #expect(try MCPReadTools.findProcesses(state, arguments: ["port": 1])["matches"] == 0)
         #expect(try MCPReadTools.findProcesses(state, arguments: ["port": 1])["note"] == nil)
     }
@@ -65,14 +67,16 @@ private func listenOnAnyPort() throws -> (socket: Int32, port: UInt16) {
         #expect(found["note"] == nil)
     }
 
-    @Test func doesNotCountAnEndedProcessAsUnchecked() throws {
+    @Test func anEndedProcessNeitherHoldsAPortNorCountsAsUnchecked() throws {
         let ended = Process()
         ended.executableURL = URL(fileURLWithPath: "/bin/sleep")
         ended.arguments = ["60"]
         try ended.run()
-        let state = try snapshot(of: ended.processIdentifier)
+        let state = try snapshot(of: ended.processIdentifier, savedPorts: [1])
         ended.terminate()
         ended.waitUntilExit()
-        #expect(try MCPReadTools.findProcesses(state, arguments: ["port": 1])["note"] == nil)
+        let found = try MCPReadTools.findProcesses(state, arguments: ["port": 1])
+        #expect(found["matches"] == 0)
+        #expect(found["note"] == nil)
     }
 }
