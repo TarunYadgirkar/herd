@@ -294,20 +294,26 @@ enum MCPReadTools {
         let port = arguments["port"]?.int.flatMap(UInt16.init(exactly:))
         let pid = arguments["pid"]?.int.flatMap(pid_t.init(exactly:))
         guard query?.isEmpty == false || port != nil || pid != nil else { throw MCPToolError("Give a query, a port or a pid.") }
+        let holders = port.map { ProcessResources.holders(of: $0, among: snapshot.groups.flatMap { $0.processes.map(\.sample) }) }
         var found: [JSONValue] = []
         for group in snapshot.groups {
-            for member in group.processes where matches(member, query: query, port: port, pid: pid) {
+            for member in group.processes where matches(member, query: query, holders: holders?.pids, pid: pid) {
                 found.append(process(member, app: group.name))
             }
         }
         let limit = limit(arguments)
-        return ["matches": .number(Double(found.count)), "processes": .array(Array(found.prefix(limit)))]
+        var result: [String: JSONValue] = ["matches": .number(Double(found.count)), "processes": .array(Array(found.prefix(limit)))]
+        if found.isEmpty, let unchecked = holders?.unchecked, unchecked > 0 {
+            let processes = unchecked == 1 ? "1 process" : "\(unchecked) processes"
+            result["note"] = .string("Herd can't check \(processes) run by macOS or another user, so the port may still be in use.")
+        }
+        return .object(result)
     }
 
-    private static func matches(_ member: GroupedProcess, query: String?, port: UInt16?, pid: pid_t?) -> Bool {
+    private static func matches(_ member: GroupedProcess, query: String?, holders: Set<pid_t>?, pid: pid_t?) -> Bool {
         let sample = member.sample
         if let pid, sample.pid != pid { return false }
-        if let port, !sample.listeningPorts.contains(port) { return false }
+        if let holders, !holders.contains(sample.pid) { return false }
         guard let query, !query.isEmpty else { return true }
         // Searching the hidden text as well would let a caller guess a secret one character at a time.
         let haystack = [sample.name, member.title, MCPFormat.command(sample.arguments), sample.workingDirectory ?? ""]
