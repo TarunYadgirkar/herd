@@ -217,6 +217,14 @@ private func makeProject(_ root: URL, marker: String) throws {
         }
     }
 
+    // macOS makes a debugged process the child of its debugger, which can be something it started itself.
+    @Test func quittingFindsItsJobsWhenAProcessIsItsOwnAncestor() {
+        let samples = [78, 79].map { sample(pid: $0, name: "python3", path: "/usr/bin/python3", arguments: ["python3", "job.py"], cwd: nil) }
+        let parents: [pid_t: pid_t] = [78: 80, 80: 81, 81: 78, 79: 90, 90: 1]
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[0].id], parent: { parents[$0] })?.pids == [78])
+        #expect(AlertAction.quitTarget(in: scripts(samples), processIDs: [samples[1].id], parent: { parents[$0] })?.pids == [79])
+    }
+
     @Test func alertsFromBeforeProcessesWereRememberedQuitNothing() {
         let process = sample(pid: 78, name: "python3", path: "/usr/bin/python3", arguments: ["python3", "job.py"], cwd: nil)
         #expect(AlertAction.quitTarget(in: scripts([process]), processIDs: []) == nil)

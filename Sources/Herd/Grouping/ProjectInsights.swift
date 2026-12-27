@@ -235,8 +235,17 @@ private struct Context {
     }
 
     // Helpers that aren't runtimes (a shell, ffmpeg, a browser) aren't members of the copy, but their work is its work.
+    // macOS makes a debugged process its debugger's child, so one debugged by something it started is its own ancestor too.
     private func family(of sample: ProcessSample) -> [ProcessSample] {
-        [sample] + (childrenByParent[sample.pid] ?? []).flatMap(family)
+        var family: [ProcessSample] = []
+        var seen: Set<pid_t> = []
+        var pending = [sample]
+        while let next = pending.popLast() {
+            guard seen.insert(next.pid).inserted else { continue }
+            family.append(next)
+            pending += childrenByParent[next.pid] ?? []
+        }
+        return family
     }
 
     private func descendants(of pid: pid_t, children: [pid_t: [(AppGroup, GroupedProcess)]]) -> [GroupedProcess] {

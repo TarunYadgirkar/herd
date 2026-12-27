@@ -322,6 +322,18 @@ private func ledger(idle: [pid_t: TimeInterval], now: Date = Date(timeIntervalSi
         }
     }
 
+    // macOS makes a debugged process the child of its debugger, so a script debugged by its own child is also its own ancestor.
+    @Test func survivesAScriptDebuggedByItsOwnChild() {
+        let script = proc(100, ppid: 102, responsible: 999)
+        let debugger = group("proc:lldb", [
+            (proc(101, ppid: 100, responsible: 999, name: "lldb", ports: [4000]), "lldb"), (proc(102, ppid: 101, responsible: 999, name: "debugserver"), "debugserver"),
+        ])
+        let result = nodeReport([script], others: [debugger])
+        #expect(result.orphans.map(\.root.pid) == [100])
+        #expect(result.orphans.first?.isListening == true)
+        #expect(result.leftovers.isEmpty)
+    }
+
     @Test func offersAnOrphanOnlyOnceItHasBeenIdle() {
         let orphan = proc(100, ppid: 1, responsible: 999)
         #expect(leftovers([orphan], idle: 0).isEmpty)
