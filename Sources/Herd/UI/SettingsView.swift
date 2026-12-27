@@ -151,11 +151,13 @@ private struct RemoteSettings: View {
     @AppStorage(ReportedBatteries.enabledKey) private var acceptReports = false
 
     @State private var isConfirmingReset = false
+    @State private var isKeyRefused = false
 
     private var reportHost: String? { RemoteNetwork.tailscaleAddress() }
 
     private func configureServer() {
         AppDelegate.remoteServer.configure(sharesStats: shareStats, acceptsReports: acceptReports)
+        isKeyRefused = AppDelegate.remoteServer.lacksKey
     }
 
     private func copy(_ text: String?) {
@@ -164,14 +166,22 @@ private struct RemoteSettings: View {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    // The server refuses everyone when the key can't be read at launch, so it gets the key as soon as a read works.
+    private func readKey() -> String? {
+        let key = RemoteKey.own()
+        isKeyRefused = key == nil
+        if key != nil { configureServer() }
+        return key
+    }
+
     private func copyReportAddress() {
-        guard let reportHost, let key = RemoteKey.own() else { return }
+        guard let reportHost, let key = readKey() else { return }
         copy(BatteryReport.address(host: reportHost, key: key))
     }
 
     private func resetKey() {
-        RemoteKey.reset()
-        configureServer()
+        isKeyRefused = !RemoteKey.reset()
+        if !isKeyRefused { configureServer() }
     }
 
     var body: some View {
@@ -185,7 +195,7 @@ private struct RemoteSettings: View {
             Section {
                 LabeledContent("This Mac's key") {
                     HStack(spacing: Theme.itemSpacing) {
-                        Button("Copy key") { copy(RemoteKey.own()) }
+                        Button("Copy key") { copy(readKey()) }
                         Button("Reset key", role: .destructive) { isConfirmingReset = true }
                     }
                 }
@@ -195,7 +205,9 @@ private struct RemoteSettings: View {
                     Text("Your other Macs and Shortcuts stop working until they get the new key.")
                 }
             } footer: {
-                SettingsFooter("Paste this key into Herd on each Mac that watches this one.")
+                SettingsFooter(isKeyRefused
+                    ? "Herd couldn't open its key in the Keychain. Try again and choose Always Allow."
+                    : "Paste this key into Herd on each Mac that watches this one.")
             }
             Section {
                 TextField("Watch Macs", text: $remoteHosts, prompt: Text("old-macbook, mac-mini"))
@@ -218,9 +230,11 @@ private struct RemoteSettings: View {
                 SettingsFooter(acceptReports && reportHost == nil
                     ? "Connect Tailscale on this Mac to get a report address."
                     : "In Shortcuts on the device, add Get Battery Level, then Get Contents of URL with the copied address and the battery level on the end. "
-                        + "Run it from an automation. Add &kind=watch for a Watch.")
+                        + "Run it from an automation. After the level, add &kind=watch for a Watch or &kind=ipad for an iPad. "
+                        + "Give a second iPhone its own name in the address.")
             }
         }
+        .onAppear { isKeyRefused = AppDelegate.remoteServer.lacksKey }
     }
 }
 

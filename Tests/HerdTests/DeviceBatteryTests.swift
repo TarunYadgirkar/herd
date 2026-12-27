@@ -89,6 +89,42 @@ import Testing
         #expect(store.devices(at: start + 60 + ReportedBatteries.expiry).isEmpty)
     }
 
+    // Every device starts from the same copied address, which names it iPhone, and Settings says what to add for the others.
+    @Test func aPhoneWatchAndTabletSetUpFromTheSameAddressAreAllListed() throws {
+        let store = ReportedBatteries()
+        let now = Date(timeIntervalSince1970: 1_000)
+        let address = try #require(BatteryReport.address(host: "100.64.0.1", key: "k"))
+        let target = address.dropFirst("http://100.64.0.1:47787".count)
+        for ending in ["83", "41&kind=watch", "67&kind=ipad"] {
+            let report = try #require(BatteryReport.parse(request: "GET \(target)\(ending) HTTP/1.1\r\n\r\n"))
+            #expect(store.record(report, at: now))
+        }
+        let devices = store.devices(at: now)
+        #expect(Dictionary(uniqueKeysWithValues: devices.map { ($0.name, $0.percent) }) == ["iPhone": 83, "Apple Watch": 41, "iPad": 67])
+        #expect(Set(devices.map(\.id)).count == 3)
+        // The sidebar saves the selected device by this ID, so it has to stay the same across updates.
+        #expect(devices.first { $0.kind == .phone }?.id == "reported.iphone")
+    }
+
+    @Test func aPhoneAndAWatchWithTheSameNameAreBothListed() {
+        let store = ReportedBatteries()
+        let now = Date(timeIntervalSince1970: 1_000)
+        #expect(store.record(BatteryReport(name: "Tarun", percent: 80, isCharging: false, kind: .phone), at: now))
+        #expect(store.record(BatteryReport(name: "Tarun", percent: 60, isCharging: false, kind: .watch), at: now))
+        #expect(Set(store.devices(at: now).map(\.percent)) == [80, 60])
+    }
+
+    @Test func aDeviceOnACableHidesOnlyItsOwnReport() {
+        let device = { (kind: DeviceBattery.Kind) in DeviceBattery(id: "\(kind)", name: "Tarun", kind: kind, cells: []) }
+        let hidden = { wired, reported in DeviceBatterySampler.unplugged([device(reported)], wired: [device(wired)]).isEmpty }
+        #expect(hidden(.phone, .phone))
+        #expect(!hidden(.phone, .watch))
+        #expect(!hidden(.phone, .tablet))
+        // An iPad whose report leaves out its kind is taken for a phone.
+        #expect(hidden(.tablet, .phone))
+        #expect(DeviceBatterySampler.unplugged([device(.phone)], wired: []) == [device(.phone)])
+    }
+
     @Test func refusesMoreDevicesThanTheLimit() {
         let store = ReportedBatteries()
         let now = Date(timeIntervalSince1970: 1_000)

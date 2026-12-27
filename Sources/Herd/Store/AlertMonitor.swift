@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import OSLog
 import UserNotifications
 
@@ -29,6 +30,27 @@ enum AlertAction {
     static let quit = "herd.quit"
     static let ignore = "herd.ignore"
     static let groupKey = "groupID"
+    static let processesKey = "processIDs"
+
+    // A new run in the same project or script group gets the same group ID, so an alert also names its processes.
+    // A process ID here is the pid with its start time, so a reused pid doesn't match.
+    static func userInfo(for group: AppGroup) -> [String: Any] {
+        [groupKey: group.id, processesKey: group.processes.map(\.id)]
+    }
+
+    // The part of the group the alert was about, with anything it has started since, or nil if none of it is still running.
+    static func quitTarget(in group: AppGroup, processIDs: [String]) -> AppGroup? {
+        let alerted = Set(group.processes.filter { processIDs.contains($0.id) }.map(\.sample.pid))
+        let processes = group.processes.filter { process in
+            // Read live, because a parent can be outside the group, like the shell npm starts a script with.
+            sequence(first: process.sample.pid) { KernelProcessList.process($0)?.ppid }.prefix { $0 > 1 }.contains(where: alerted.contains)
+        }
+        guard !processes.isEmpty else { return nil }
+        return AppGroup(
+            id: group.id, name: group.name, kind: group.kind, bundlePath: group.bundlePath, runtime: group.runtime, mainPid: group.mainPid,
+            processes: processes, metrics: group.metrics, project: group.project
+        )
+    }
 }
 
 // One alert Herd raised, kept so assistants and scripts can ask what Herd has warned about.
@@ -218,18 +240,25 @@ final class AlertMonitor {
         recent.append(AlertRecord(key: key, date: now, title: title, body: body, appID: group?.id, appName: group?.name))
         if recent.count > Self.recentLimit { recent.removeFirst(recent.count - Self.recentLimit) }
         guard canPost else { return }
+        Self.log.notice("posting alert \(key): \(title)")
+        UNUserNotificationCenter.current().add(Self.request(key: key, group: group, title: title, body: body)) { error in
+            guard let error else { return }
+            Self.log.error("alert \(key) failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    static func request(key: String, group: AppGroup?, title: String, body: String) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         if let group, ProcessActions.canAct(on: group), group.isSafeQuitTarget {
             content.categoryIdentifier = AlertAction.category
-            content.userInfo = [AlertAction.groupKey: group.id]
+            content.userInfo = AlertAction.userInfo(for: group)
         }
-        Self.log.notice("posting alert \(key, privacy: .public): \(title, privacy: .public)")
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil)) { error in
-            guard let error else { return }
-            Self.log.error("alert \(key, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-        }
+        // macOS writes the identifier to the system log in clear, and a key can hold a folder path. It stays the same for a key,
+        // so a new alert still replaces the last one.
+        let identifier = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     }
 }

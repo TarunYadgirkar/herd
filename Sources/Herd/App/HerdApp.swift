@@ -106,18 +106,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let action = response.actionIdentifier
-        let groupID = response.notification.request.content.userInfo[AlertAction.groupKey] as? String
+        let userInfo = response.notification.request.content.userInfo
+        let groupID = userInfo[AlertAction.groupKey] as? String
+        let processIDs = userInfo[AlertAction.processesKey] as? [String] ?? []
         await MainActor.run {
             guard let groupID else {
                 MainWindowOpener.open()
                 return
             }
             switch action {
-            case AlertAction.quit:
-                guard let group = Self.store.liveGroup(id: groupID), ProcessActions.canAct(on: group) else { return }
-                _ = ProcessActions.perform(.quit, on: group)
             case AlertAction.ignore:
                 AlertSettings.ignore(groupID)
+            case AlertAction.quit:
+                // When nothing the alert was about is left, Herd opens on what is running there now instead of stopping it.
+                guard let group = Self.store.liveGroup(id: groupID),
+                      let target = AlertAction.quitTarget(in: group, processIDs: processIDs) else { fallthrough }
+                _ = ProcessActions.perform(.quit, on: target)
             default:
                 Self.store.requestedSelection = groupID
                 MainWindowOpener.open()
