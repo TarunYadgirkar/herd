@@ -39,7 +39,7 @@ enum CommandRedactor {
             let scanned = String(decoding: bytes, as: UTF8.self).unicodeScalars.filter { !("\u{E000}"..."\u{E008}").contains($0) }
             budget -= bytes.count
             text.append((isLine ? line : value) + (bytes.isEmpty && !argument.isEmpty ? mask : String(scanned)) + end)
-            isLine = argument.wholeMatch(of: /-\w*c/) != nil
+            isLine = bytes.first == UInt8(ascii: "-") && bytes.last == UInt8(ascii: "c") && String(scanned).wholeMatch(of: /-\w*c/) != nil
         }
         apply(names, to: text)
         markPasswordFlags(in: text)
@@ -162,7 +162,7 @@ enum CommandRedactor {
     // A Python package and its versions, as in pip install -U 'uvicorn[standard]>=0.2,<1'
     private static let requirement = #"\\*["'`]?[\w.-]+(?:\[[\w.,-]+\])?(?:[<>=!~]=?[\w.*]+,?)+\\*["'`]?[\s\#(end)]"#
     // Between a value and the name after it, within one JSON object, XML tag or YAML entry.
-    private static let besideName = #"(?:(?!\n\s*-)\#(not("{}<>"))){0,300}?(?<![\w-])(?:name|key\#(named)?)\\*["'`]?\s*[:=]\s*\\*["'`]?[\w.%/-]*\#(named)"#
+    private static let besideName = #"(?:(?!\n\s*-|value\\*["'`]?\s*[:=])\#(not("{}<>"))){0,300}?(?<![\w-])(?:name|key\#(named)?)\\*["'`]?\s*[:=]\s*\\*["'`]?[\w.%/-]*\#(named)"#
     // The rest of the word holds one of these, and isn't an address.
     private static func has(_ marks: String) -> String { #"(?=\\*["'`]?\#(not(#"\s"# + marks))*[\#(marks)](?!//))"# }
     // The switches curl lets -u and -H be joined to, as in -sSLu, without the ones that spell -gpu or rsync's -aH.
@@ -173,7 +173,7 @@ enum CommandRedactor {
     private static let nameEnd = #"(?![\w.:-])"#
     private static let tool = #"(?:(?<=[\s;&|(/"'`\\\#(value)\#(line)\#(apostrophe)]|\\[nt])"#
         // In --rsh='mysql -p' the tool is run, and in -e DB_HOST=mysql -p 3000 it is only a name.
-        + #"|(?<=[\#(value)"'\#(apostrophe)][\w.-]{1,60}=)(?=[\w-]+\#(named)?\s))(?<!--name(?:\s|\#(end)\#(value)))"#
+        + #"|(?<==)(?<=[\#(value)"'\#(apostrophe)][\w.-]{1,60}=)(?=[\w-]+\#(named)?\s))(?<!--name(?:\s|\#(end)\#(value)))"#
         // In ssh mysql -p 2222 the name is another computer's.
         + #"(?!(?<=ssh(?:\s|\#(end)\#(value)))[\w-]+\#(gap)(?-i:-p)\#(gap)\d{1,5}[\s\#(end)])"#
 
@@ -199,8 +199,8 @@ enum CommandRedactor {
 
     // Addresses: user:password@ even with / ? # or @ in the password, a lone token@, and a login cut off before its @.
     private static let addresses: [(kept: String, secret: String)] = [
-        (#"\#(value)\#(not(#"\s"'{"#))*?://(?!\[)"#, #"\#(unclosed("/?#:@"))*:\#(notPort)\#(unclosed(""))*(?=@)"#),
-        (#"://(?!\[)"#, #"\#(unclosed(#"\s/?#:@"#))*:\#(notPort)\#(letter)*(?=@)"#),
+        (#"\#(value)\#(not(#"\s"'{"#))*?://(?!\[)"#, #"\#(unclosed("/?#:@"))*:\#(notPort)(?:(?!://)\#(unclosed("")))*(?=@)"#),
+        (#"://(?!\[)"#, #"\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?:(?!://)\#(letter))*(?=@)"#),
         (#"://(?!git@)"#, #"\#(unclosed(#"\s/?#@"#))+(?=@)"#),
         (#"://(?!\[)\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?![*$])"#, "\(letter)+"),
         (#"hooks\.slack\.com/\w+/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot"#, "\(letter)+"),
