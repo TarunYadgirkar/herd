@@ -8,6 +8,8 @@ struct KernelProcess {
     let comm: String
     let startTime: Date
     let isStopped: Bool
+    // It has ended, but the process that started it hasn't collected it yet.
+    var isZombie = false
 }
 
 enum KernelProcessList {
@@ -58,7 +60,8 @@ enum KernelProcessList {
             uid: info.kp_eproc.e_ucred.cr_uid,
             comm: comm,
             startTime: startTime,
-            isStopped: info.kp_proc.p_stat == SSTOP
+            isStopped: info.kp_proc.p_stat == SSTOP,
+            isZombie: info.kp_proc.p_stat == SZOMB
         )
     }
 }
