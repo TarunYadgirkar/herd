@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import HerdHelperKit
 import Testing
 @testable import Herd
 
@@ -48,7 +50,7 @@ import Testing
     @Test func cpuOfAChildReapedAfterATickAsAZombieIsNotChargedToItsParentAgain() async throws {
         let sampler = ProcessSampler()
         _ = sampler.sample()
-        let child = try spawnBusyChild()
+        let child = try spawnChild("/usr/bin/yes")
         var isReaped = false
         defer {
             if !isReaped {
@@ -69,19 +71,236 @@ import Testing
         #expect(seen.cpuSeconds > 0.1)
         #expect(parent.cpuPercent < seen.cpuSeconds / elapsed * 100)
     }
+
+    // A shell usually exits right after the program it ran, so both are gone by the next tick.
+    @Test func cpuOfAChainThatEndsTogetherIsNotChargedToTheAppAboveItAgain() async throws {
+        let sampler = ProcessSampler()
+        let wrapper = try spawnChild("/bin/sh", "-c", "ulimit -t 20; /usr/bin/yes; true")
+        let worker = try await sampleUntilBusy(sampler) { $0.ppid == wrapper }
+        let charged = try cpuCharged(by: sampler) {
+            kill(worker.pid, SIGKILL)
+            #expect(waitpid(wrapper, nil, 0) == wrapper)
+        }
+        #expect(charged < worker.cpuSeconds / 2)
+    }
+
+    // The parent has the child's CPU as soon as it reaps it, which can be after the list was taken but before either is read.
+    @Test func cpuOfAChildThatEndsWhileTheListIsReadIsNotChargedAgain() async throws {
+        var ending: pid_t?
+        let sampler = ProcessSampler(listProcesses: { buffer in
+            let list = KernelProcessList.all(reusing: &buffer)
+            if let child = ending {
+                kill(child, SIGKILL)
+                waitpid(child, nil, 0)
+                ending = nil
+            }
+            return list
+        })
+        let child = try spawnChild("/usr/bin/yes")
+        let worker = try await sampleUntilBusy(sampler) { $0.pid == child }
+        #expect(try cpuCharged(by: sampler) { ending = child } < worker.cpuSeconds / 2)
+        #expect(try cpuCharged(by: sampler) {} < worker.cpuSeconds / 2)
+    }
+
+    // Terminal starts each shell through login, which runs as root. Herd can't read it without the helper, and the helper
+    // doesn't say what its children used.
+    @Test(arguments: [false, true], [false, true])
+    func cpuBelowARootProcessIsNotChargedAgain(outlivesItsChild: Bool, isHelperOn: Bool) async throws {
+        let root = StandInRootProcess()
+        let sampler = root.sampler(isHelperOn: isHelperOn)
+        root.child = try spawnChild("/usr/bin/yes")
+        let worker = try await sampleUntilBusy(sampler) { $0.pid == root.child }
+        if outlivesItsChild {
+            root.isChildListed = false
+            _ = sampler.sample()
+        }
+        let charged = try cpuCharged(by: sampler) { try root.end() }
+        #expect(charged < worker.cpuSeconds / 2)
+    }
+
+    // With sudo make, most compilers come and go between ticks, so Herd never sees them.
+    @Test(arguments: [false, true])
+    func cpuHerdMissedBelowARootProcessIsNotChargedAllAtOnce(isHelperOn: Bool) async throws {
+        let root = StandInRootProcess()
+        let sampler = root.sampler(isHelperOn: isHelperOn)
+        root.isChildListed = false
+        root.child = try spawnChild("/usr/bin/yes")
+        let worker = try await sampleUntilBusy(ProcessSampler()) { $0.pid == root.child }
+        _ = sampler.sample()
+        let charged = try cpuCharged(by: sampler) { try root.end() }
+        #expect(charged < worker.cpuSeconds / 2)
+    }
+
+    // A build ends hundreds of processes a second, and ps runs as root, so a tick often lists one it can't read.
+    @Test(arguments: [1 << 22, 1])
+    func aBriefProcessHerdCannotReadDoesNotHideWhatOthersUsed(brief: pid_t) async throws {
+        let child = try spawnChild("/usr/bin/yes")
+        let worker = try await sampleUntilBusy(ProcessSampler()) { $0.pid == child }
+        var isListed = true
+        let sampler = ProcessSampler(listProcesses: { buffer in
+            let others = KernelProcessList.all(reusing: &buffer).filter { $0.pid != child && $0.pid != brief }
+            guard isListed else { return others }
+            return others + [KernelProcess(pid: brief, ppid: getpid(), uid: 0, comm: "ps", startTime: Date(), isStopped: false)]
+        }, helperUsage: { _ in nil })
+        _ = sampler.sample()
+        let charged = try cpuCharged(by: sampler) {
+            isListed = false
+            kill(child, SIGKILL)
+            #expect(waitpid(child, nil, 0) == child)
+        }
+        #expect(charged > worker.cpuSeconds / 4)
+    }
+
+    // npm starts as "node …/bin/npx", then calls itself npm, then names the package it runs, which can take a slow download.
+    @Test(arguments: [(age: 0.0, argument: "server"), (age: 3_600, argument: "npx")])
+    func followsAProcessThatRenamesItself(age: TimeInterval, argument: String) async throws {
+        var child: pid_t = 0
+        let started = Date().addingTimeInterval(-age)
+        let sampler = ProcessSampler { buffer in
+            KernelProcessList.all(reusing: &buffer).map {
+                guard $0.pid == child else { return $0 }
+                return KernelProcess(pid: child, ppid: $0.ppid, uid: $0.uid, comm: $0.comm, startTime: started, isStopped: $0.isStopped)
+            }
+        }
+        child = try spawnChild("/usr/bin/ruby", "-e", "sleep 1; $0 = 'npm exec demo'; sleep 60", argument)
+        defer {
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
+        }
+        var names: [String] = []
+        for _ in 0..<100 where names.last?.hasPrefix("npm exec demo") != true {
+            names.append(try #require(sampler.sample().first { $0.pid == child }?.arguments.first))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(names.first == "/usr/bin/ruby")
+        #expect(names.last?.hasPrefix("npm exec demo") == true)
+    }
+
+    @Test func timeSpentWaitingForAReadingCountsTowardsItsRate() async throws {
+        var stall: TimeInterval = 0
+        let sampler = ProcessSampler { buffer in
+            Thread.sleep(forTimeInterval: stall)
+            return KernelProcessList.all(reusing: &buffer)
+        }
+        let child = try spawnChild("/usr/bin/yes")
+        defer {
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
+        }
+        let before = try await sampleUntilBusy(sampler) { $0.pid == child }
+        let firstRead = try #require(sampler.readAt)
+        stall = 2
+        let after = try #require(sampler.sample().first { $0.pid == child })
+        let elapsed = Double(try #require(sampler.readAt) - firstRead) / 1_000_000_000
+        let used = after.cpuSeconds - before.cpuSeconds
+        // The daily totals multiply the rate by this elapsed time, so together they have to give back what was used.
+        #expect(abs(after.cpuPercent / 100 * elapsed - used) < used / 10)
+    }
+
+    @Test func aStalledTickDoesNotLowerWhatTheNextNewProcessUsed() async throws {
+        var stall: TimeInterval = 2
+        let sampler = ProcessSampler(listProcesses: { buffer in
+            Thread.sleep(forTimeInterval: stall)
+            return KernelProcessList.all(reusing: &buffer)
+        })
+        _ = sampler.sample()
+        let firstRead = try #require(sampler.readAt)
+        stall = 0
+        let child = try spawnChild("/usr/bin/yes")
+        defer {
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
+        }
+        try await Task.sleep(for: .seconds(1))
+        let new = try #require(sampler.sample().first { $0.pid == child })
+        let elapsed = Double(try #require(sampler.readAt) - firstRead) / 1_000_000_000
+        #expect(new.cpuSeconds > 0)
+        #expect(abs(new.cpuPercent / 100 * elapsed - new.cpuSeconds) < new.cpuSeconds / 10)
+    }
+}
+
+// Puts launchd, which only root can read, between this test and one child, as login or sudo would be.
+private final class StandInRootProcess {
+    private static let pid: pid_t = 1
+    private let startTime = Date()
+    private var hasEnded = false
+    var child: pid_t = 0
+    var isChildListed = true
+
+    func sampler(isHelperOn: Bool) -> ProcessSampler {
+        ProcessSampler(listProcesses: list) { _ in
+            guard isHelperOn else { return nil }
+            let usage = RawUsage(
+                pid: Self.pid, cpuTicks: 0, energyNanojoules: 0, idleWakeups: 0, diskRead: 0, diskWrite: 0, footprint: 0, threads: 1
+            )
+            return ([Self.pid: usage], DispatchTime.now().uptimeNanoseconds)
+        }
+    }
+
+    func end() throws {
+        hasEnded = true
+        kill(child, SIGKILL)
+        #expect(waitpid(child, nil, 0) == child)
+    }
+
+    private func list(_ buffer: inout [kinfo_proc]) -> [KernelProcess] {
+        KernelProcessList.all(reusing: &buffer).compactMap {
+            switch $0.pid {
+            case Self.pid where !hasEnded:
+                KernelProcess(pid: $0.pid, ppid: getpid(), uid: $0.uid, comm: $0.comm, startTime: startTime, isStopped: false)
+            case child where !hasEnded && isChildListed:
+                KernelProcess(pid: child, ppid: Self.pid, uid: $0.uid, comm: $0.comm, startTime: $0.startTime, isStopped: false)
+            case Self.pid, child: nil
+            default: $0
+            }
+        }
+    }
+}
+
+@Test func aSlowGPUReadCountsTowardsItsRate() {
+    let sampler = GPUSampler()
+    let second: UInt64 = 1_000_000_000
+    #expect(sampler.rates([1: .init(nanos: 0, readAt: 0)], startedAt: 0).isEmpty)
+    // Asked for after 1 s, but the registry only answered 4 s later.
+    #expect(sampler.rates([1: .init(nanos: 4 * second, readAt: 5 * second)], startedAt: second)[1] == 80)
+}
+
+// Reading a process while the kernel is halfway through counting its I/O has returned 18446744073709535232 bytes written.
+@Test func writtenBytesCaughtMidwayAreNotAHugeNumber() {
+    #expect(ProcessSampler.bytesWritten(18_446_744_073_709_535_232) == 0)
+    #expect(ProcessSampler.bytesWritten(16_384) == 16_384)
+}
+
+// A busy Mac can keep a new process waiting, so this goes by the CPU time it got rather than by the clock.
+private func sampleUntilBusy(_ sampler: ProcessSampler, _ matches: (ProcessSample) -> Bool) async throws -> ProcessSample {
+    var latest: ProcessSample?
+    for _ in 0..<200 where (latest?.cpuSeconds ?? 0) < 1 {
+        try await Task.sleep(for: .milliseconds(100))
+        latest = sampler.sample().first(where: matches)
+    }
+    return try #require(latest)
+}
+
+// CPU seconds the next tick charges this process beyond what its own threads used.
+private func cpuCharged(by sampler: ProcessSampler, whileEnding end: () throws -> Void) throws -> Double {
+    let start = try #require(sampler.readAt)
+    let ownStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+    try end()
+    let own = try #require(sampler.sample().first { $0.pid == getpid() })
+    let elapsed = Double(try #require(sampler.readAt) - start) / 1_000_000_000
+    return own.cpuPercent / 100 * elapsed - Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - ownStart) / 1_000_000_000
 }
 
 // Foundation's Process reaps its child as soon as it exits, so a zombie needs a child only this test waits for.
-private func spawnBusyChild() throws -> pid_t {
+private func spawnChild(_ command: String...) throws -> pid_t {
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
-    let path = "/usr/bin/yes"
-    let arguments: [UnsafeMutablePointer<CChar>?] = [strdup(path), nil]
+    let arguments: [UnsafeMutablePointer<CChar>?] = command.map { strdup($0) } + [nil]
     defer { arguments.forEach { free($0) } }
     var pid: pid_t = 0
-    let status = posix_spawn(&pid, path, &actions, nil, arguments, nil)
+    let status = posix_spawn(&pid, command[0], &actions, nil, arguments, nil)
     guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EAGAIN) }
     return pid
 }

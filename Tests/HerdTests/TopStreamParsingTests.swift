@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Herd
 
@@ -35,6 +36,15 @@ import Testing
         #expect(TopStream.parseClock("24:26.97") == 1_466.97)
         #expect(TopStream.parseClock("03:23:17") == 12_197.0)
         #expect(TopStream.parseClock("garbage") == nil)
+    }
+
+    @Test func samplesThatArriveTogetherKeepTheirOwnInterval() {
+        let stream = TopStream(interval: 10)
+        for wakeups in [0, 100] {
+            stream.consumeLocked(Data("Processes: 1\nPID %CPU\n0 1.0 1 00:01.00 1M 0.0 \(wakeups)\n".utf8))
+        }
+        #expect(stream.published[0]?.idleWakeups ?? 0 <= 10)
+        #expect(stream.published[0]?.idleWakeups ?? 0 > 9)
     }
 
     @Test func parsesByteUnits() {

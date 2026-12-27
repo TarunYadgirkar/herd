@@ -25,8 +25,9 @@ final class ProcessSampler {
         let comm: String
         let workingDirectory: String?
         let tracksPorts: Bool
+        let mayRenameUntil: Date
 
-        init(id: String, path: String, name: String, arguments: [String], responsiblePid: pid_t, comm: String, workingDirectory: String?, tracksPorts: Bool) {
+        init(id: String, path: String, name: String, arguments: [String], responsiblePid: pid_t, comm: String, workingDirectory: String?, tracksPorts: Bool, mayRenameUntil: Date) {
             self.id = id
             self.path = path
             self.name = name
@@ -35,12 +36,12 @@ final class ProcessSampler {
             self.comm = comm
             self.workingDirectory = workingDirectory
             self.tracksPorts = tracksPorts
+            self.mayRenameUntil = mayRenameUntil
         }
     }
 
     private struct Counters {
         let cpuNanos: UInt64
-        var childCpuNanos: UInt64 = 0
         let energyNanojoules: UInt64
         let idleWakeups: UInt64
         let diskRead: UInt64
@@ -53,17 +54,23 @@ final class ProcessSampler {
     }
 
     private struct Seen {
-        let counters: Counters
+        // Nil for a process Herd has never been able to read.
+        let counters: Counters?
+        let childCpuNanos: UInt64
         let ppid: pid_t
     }
 
     private struct Tick {
         let uptime: UInt64
         let date: Date
+        // When its readings were done, which is later than its start if one of them had to wait.
+        let readAt: UInt64
     }
 
     private struct Reading {
         let counters: Counters?
+        // Nil when the root helper took the reading, because it doesn't report this one.
+        var childCpuNanos: UInt64?
         let reported: ReportedUsage?
         let memory: UInt64
         let threads: Int
@@ -79,17 +86,28 @@ final class ProcessSampler {
     private var staticCache: [ProcessKey: StaticInfo] = [:]
     private var previous: [ProcessKey: Seen] = [:]
     private var lastTick: Tick?
+    var readAt: UInt64? { lastTick?.readAt }
     private var kinfoBuffer: [kinfo_proc] = []
     private var ports: [ProcessKey: [UInt16]] = [:]
     private var tick = 0
     private static let portRefreshTicks = 5
+    private static let renameWindow: TimeInterval = 60
+    private static let npmNames: Set<String> = ["npm", "npx", "npm-cli.js", "npx-cli.js"]
     private static let nanosPerSecond = 1_000_000_000.0
+    private static let coreCount = Double(ProcessInfo.processInfo.processorCount)
     private static let kernelPid: pid_t = 0
     private static let systemPrefixes = ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/", "/usr/bin/", "/bin/"]
     private let currentUid = getuid()
+    private let listProcesses: (inout [kinfo_proc]) -> [KernelProcess]
+    private let helperUsage: ([pid_t]) -> (usages: [pid_t: RawUsage], readAt: UInt64)?
     private var argumentBuffer = [UInt8](repeating: 0, count: ProcessIntrospection.argumentBufferSize())
 
-    init() {
+    init(
+        listProcesses: @escaping (inout [kinfo_proc]) -> [KernelProcess] = { KernelProcessList.all(reusing: &$0) },
+        helperUsage: @escaping ([pid_t]) -> (usages: [pid_t: RawUsage], readAt: UInt64)? = RootHelper.shared.usage
+    ) {
+        self.listProcesses = listProcesses
+        self.helperUsage = helperUsage
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
         ticksToNanos = Double(timebase.numer) / Double(timebase.denom)
@@ -124,27 +142,47 @@ final class ProcessSampler {
         }
     }
 
+    // Any call here can wait: on a busy Mac the process list alone has taken 6 s. So each reading carries its own time, or a
+    // long wait's worth of CPU would be divided by one short tick.
     func sample(extras: ProcessExtras = ProcessExtras()) -> [ProcessSample] {
-        let now = Tick(uptime: DispatchTime.now().uptimeNanoseconds, date: Date())
-        let kernelList = KernelProcessList.all(reusing: &kinfoBuffer)
+        let uptime = DispatchTime.now().uptimeNanoseconds
+        let date = Date()
+        var kernelList = listProcesses(&kinfoBuffer)
         var readings = [Reading?](repeating: nil, count: kernelList.count)
-        var unreadable: [Int] = []
-        for (index, proc) in kernelList.enumerated() {
-            let direct = proc.pid == Self.kernelPid ? nil : readDirect(proc.pid, now: now.uptime)
-            if let direct { readings[index] = direct } else { unreadable.append(index) }
+        var ended: Set<Int> = []
+        // Parents come first, so a process that still answers can't be in its parent's child CPU yet.
+        for index in kernelList.indices.sorted(by: { kernelList[$0].startTime < kernelList[$1].startTime }) {
+            read(index, of: kernelList, into: &readings, ended: &ended)
         }
-        fillUnreadable(unreadable, of: kernelList, into: &readings, now: now.uptime)
-        let samples = buildSamples(kernelList, readings: readings, extras: extras)
-        lastTick = now
+        let readAt = DispatchTime.now().uptimeNanoseconds
+        for index in ended.sorted(by: >) {
+            kernelList.remove(at: index)
+            readings.remove(at: index)
+        }
+        fillUnreadable(readings.indices.filter { readings[$0] == nil }, of: kernelList, into: &readings)
+        let samples = buildSamples(kernelList, readings: readings, extras: extras, at: Date())
+        lastTick = Tick(uptime: uptime, date: date, readAt: readAt)
         return samples
     }
 
+    // A process can end after the list was taken. Its parent's child CPU has it by then, so it counts as finished in this tick
+    // and the parent, which was read before it, is read again.
+    private func read(_ index: Int, of kernelList: [KernelProcess], into readings: inout [Reading?], ended: inout Set<Int>) {
+        let proc = kernelList[index]
+        guard proc.pid != Self.kernelPid else { return }
+        readings[index] = readDirect(proc.pid)
+        guard readings[index] == nil, errno == ESRCH else { return }
+        ended.insert(index)
+        guard let parent = kernelList.firstIndex(where: { $0.pid == proc.ppid }), readings[parent] != nil else { return }
+        read(parent, of: kernelList, into: &readings, ended: &ended)
+    }
+
     // The root helper gives the same exact counters Herd reads for its own processes; top only stands in when the helper can't answer.
-    private func fillUnreadable(_ indices: [Int], of kernelList: [KernelProcess], into readings: inout [Reading?], now: UInt64) {
+    private func fillUnreadable(_ indices: [Int], of kernelList: [KernelProcess], into readings: inout [Reading?]) {
         guard !indices.isEmpty else { return }
-        if let helped = helper.usage(for: indices.map { kernelList[$0].pid }) {
+        if let helped = helperUsage(indices.map { kernelList[$0].pid }) {
             if top.isActive { top.stop() }
-            for index in indices { readings[index] = helped[kernelList[index].pid].map { reading($0, now: now) } }
+            for index in indices { readings[index] = helped.usages[kernelList[index].pid].map { reading($0, at: helped.readAt) } }
             return
         }
         if isDetailVisible { top.start() }
@@ -156,19 +194,19 @@ final class ProcessSampler {
         Reading(counters: nil, reported: usage, memory: usage.footprint, threads: usage.threads)
     }
 
-    private func reading(_ usage: RawUsage, now: UInt64) -> Reading {
+    private func reading(_ usage: RawUsage, at time: UInt64) -> Reading {
         let counters = Counters(
             cpuNanos: UInt64(Double(usage.cpuTicks) * ticksToNanos),
             energyNanojoules: usage.energyNanojoules,
             idleWakeups: usage.idleWakeups,
             diskRead: usage.diskRead,
-            diskWrite: usage.diskWrite,
-            time: now
+            diskWrite: Self.bytesWritten(usage.diskWrite),
+            time: time
         )
         return Reading(counters: counters, reported: nil, memory: usage.footprint, threads: Int(usage.threads), compressed: usage.compressed)
     }
 
-    private func buildSamples(_ kernelList: [KernelProcess], readings: [Reading?], extras: ProcessExtras) -> [ProcessSample] {
+    private func buildSamples(_ kernelList: [KernelProcess], readings: [Reading?], extras: ProcessExtras, at date: Date) -> [ProcessSample] {
         let keys = kernelList.map { ProcessKey(pid: $0.pid, start: $0.startTime) }
         let reaped = reapedChildCpu(current: Set(keys))
         var nextPrevious: [ProcessKey: Seen] = [:]
@@ -182,16 +220,20 @@ final class ProcessSampler {
         samples.reserveCapacity(kernelList.count)
         for (index, proc) in kernelList.enumerated() {
             let key = keys[index]
-            let info = staticCache[key].flatMap { $0.comm == proc.comm ? $0 : nil } ?? loadStaticInfo(proc)
+            let info = staticInfo(proc, cached: staticCache[key], at: date)
             nextCache[key] = info
             let reading = readings[index]
-            if let counters = reading?.counters { nextPrevious[key] = Seen(counters: counters, ppid: proc.ppid) }
-            let last = previous[key]?.counters ?? newcomerBaseline(proc)
-            var sample = makeSample(proc, info: info, reading: reading, last: last, reapedCpu: reaped[proc.pid] ?? 0)
+            let seen = previous[key]
+            let childCpu = reading?.childCpuNanos ?? Self.mostCpu(since: proc.startTime, at: date)
+            nextPrevious[key] = Seen(counters: reading?.counters ?? seen?.counters, childCpuNanos: childCpu, ppid: proc.ppid)
+            let countedChildCpu = (seen?.childCpuNanos ?? 0).saturatingAdd(reaped[proc.pid] ?? 0)
+            let unseenChildCpu = (reading?.childCpuNanos ?? 0).saturatingSub(countedChildCpu)
+            let last = seen?.counters ?? newcomerBaseline(proc)
+            var sample = makeSample(proc, info: info, reading: reading, last: last, unseenChildCpu: unseenChildCpu)
             Self.apply(extras, to: &sample)
             if info.tracksPorts {
                 let known = refreshPorts ? nil : ports[key]
-                nextPorts[key] = known ?? ProcessResources.listeningPorts(proc.pid)
+                nextPorts[key] = known ?? ProcessResources.listeningPorts(proc.pid) ?? []
                 sample.listeningPorts = nextPorts[key] ?? []
             }
             samples.append(sample)
@@ -203,20 +245,33 @@ final class ProcessSampler {
     }
 
     // A process that started after the previous tick has run only inside this interval, so all of its counters belong
-    // to it. Without this baseline every process read 0% on its first tick and short-lived ones were never counted.
+    // to it. Without this baseline every process read 0% on its first tick and short-lived ones were never counted. One that
+    // started while that tick was still waiting for its readings has had longer, so its rate runs from its own start.
     private func newcomerBaseline(_ proc: KernelProcess) -> Counters? {
         guard let lastTick, proc.startTime >= lastTick.date else { return nil }
-        return .zero(at: lastTick.uptime)
+        let started = lastTick.uptime + UInt64(proc.startTime.timeIntervalSince(lastTick.date) * Self.nanosPerSecond)
+        return .zero(at: min(started, lastTick.readAt))
     }
 
-    // A parent's child CPU grows when it reaps a child. Children Herd already saw have had their CPU counted up to the
-    // last tick, so only the rest (children that lived and died between ticks) is added to the parent.
+    // A parent's child CPU grows when it reaps a child, by all that the child and its own children ever used. What Herd saw of
+    // them was counted up to the last tick, so only the rest (children that lived and died between ticks) is added to the
+    // parent. A finished parent passes its share up to the nearest process still running.
     private func reapedChildCpu(current: Set<ProcessKey>) -> [pid_t: UInt64] {
-        var seenByParent: [pid_t: UInt64] = [:]
-        for (key, seen) in previous where !current.contains(key) {
-            seenByParent[seen.ppid, default: 0] += seen.counters.cpuNanos &+ seen.counters.childCpuNanos
+        var counted: [pid_t: UInt64] = [:]
+        // Children start after their parents, so going youngest first each parent has its children's share before it passes it on.
+        for (key, seen) in previous.lazy.filter({ !current.contains($0.key) }).sorted(by: { $0.key.start > $1.key.start }) {
+            let own = (seen.counters?.cpuNanos ?? 0).saturatingAdd(seen.childCpuNanos)
+            let inherited = counted.removeValue(forKey: key.pid) ?? 0
+            counted[seen.ppid] = (counted[seen.ppid] ?? 0).saturatingAdd(own).saturatingAdd(inherited)
         }
-        return seenByParent
+        return counted
+    }
+
+    // Stands in for child CPU Herd can't read, as with a process root runs: every core since it started. Any less and the rest
+    // would be charged to the app above it, all in one tick, when it ends.
+    private static func mostCpu(since start: Date, at date: Date) -> UInt64 {
+        let seconds = min(max(date.timeIntervalSince(start), 0), ProcessInfo.processInfo.systemUptime)
+        return UInt64(seconds * coreCount * nanosPerSecond)
     }
 
     private static func apply(_ extras: ProcessExtras, to sample: inout ProcessSample) {
@@ -227,7 +282,7 @@ final class ProcessSampler {
         sample.netOutBps = rate.outBps
     }
 
-    private func makeSample(_ proc: KernelProcess, info: StaticInfo, reading: Reading?, last: Counters?, reapedCpu: UInt64) -> ProcessSample {
+    private func makeSample(_ proc: KernelProcess, info: StaticInfo, reading: Reading?, last: Counters?, unseenChildCpu: UInt64) -> ProcessSample {
         var sample = ProcessSample(
             id: info.id,
             pid: proc.pid,
@@ -260,7 +315,7 @@ final class ProcessSampler {
         guard let current = reading?.counters else { return sample }
         sample.cpuSeconds = Double(current.cpuNanos) / Self.nanosPerSecond
         guard let last, current.time > last.time else { return sample }
-        Self.applyRates(from: last, to: current, reapedCpu: reapedCpu, on: &sample)
+        Self.applyRates(from: last, to: current, unseenChildCpu: unseenChildCpu, on: &sample)
         return sample
     }
 
@@ -272,10 +327,9 @@ final class ProcessSampler {
         sample.cpuSeconds = reported.cpuSeconds
     }
 
-    private static func applyRates(from last: Counters, to current: Counters, reapedCpu: UInt64, on sample: inout ProcessSample) {
+    private static func applyRates(from last: Counters, to current: Counters, unseenChildCpu: UInt64, on sample: inout ProcessSample) {
         let seconds = Double(current.time - last.time) / nanosPerSecond
-        let unseenChildren = current.childCpuNanos.saturatingSub(last.childCpuNanos).saturatingSub(reapedCpu)
-        let cpuNanos = current.cpuNanos.saturatingSub(last.cpuNanos) &+ unseenChildren
+        let cpuNanos = current.cpuNanos.saturatingSub(last.cpuNanos) &+ unseenChildCpu
         let wakeups = current.idleWakeups.saturatingSub(last.idleWakeups)
         sample.cpuPercent = Double(cpuNanos) / nanosPerSecond / seconds * 100
         sample.energyWatts = Double(current.energyNanojoules.saturatingSub(last.energyNanojoules)) / nanosPerSecond / seconds
@@ -285,7 +339,7 @@ final class ProcessSampler {
         sample.diskWriteBps = Double(current.diskWrite.saturatingSub(last.diskWrite)) / seconds
     }
 
-    private func readDirect(_ pid: pid_t, now: UInt64) -> Reading? {
+    private func readDirect(_ pid: pid_t) -> Reading? {
         var usage = rusage_info_v6()
         let status = withUnsafeMutablePointer(to: &usage) { pointer in
             pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
@@ -293,21 +347,27 @@ final class ProcessSampler {
             }
         }
         guard status == 0 else { return nil }
+        let readAt = DispatchTime.now().uptimeNanoseconds
         let ticks = usage.ri_user_time &+ usage.ri_system_time
         let childTicks = usage.ri_child_user_time &+ usage.ri_child_system_time
         let counters = Counters(
             cpuNanos: UInt64(Double(ticks) * ticksToNanos),
-            childCpuNanos: UInt64(Double(childTicks) * ticksToNanos),
             energyNanojoules: usage.ri_energy_nj,
             idleWakeups: usage.ri_pkg_idle_wkups,
             diskRead: usage.ri_diskio_bytesread,
-            diskWrite: usage.ri_diskio_byteswritten,
-            time: now
+            diskWrite: Self.bytesWritten(usage.ri_diskio_byteswritten),
+            time: readAt
         )
         return Reading(
-            counters: counters, reported: nil, memory: usage.ri_phys_footprint, threads: threadCount(pid),
+            counters: counters, childCpuNanos: UInt64(Double(childTicks) * ticksToNanos), reported: nil,
+            memory: usage.ri_phys_footprint, threads: threadCount(pid),
             compressed: CompressedMemory.bytes(of: pid, footprint: usage.ri_phys_footprint)
         )
+    }
+
+    // The kernel reports all I/O minus reads and counts the two separately, so a reading taken in between comes out below zero.
+    static func bytesWritten(_ reported: UInt64) -> UInt64 {
+        UInt64(max(Int64(bitPattern: reported), 0))
     }
 
     private func threadCount(_ pid: pid_t) -> Int {
@@ -315,6 +375,20 @@ final class ProcessSampler {
         let size = Int32(MemoryLayout<proc_taskinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size else { return 0 }
         return Int(info.pti_threadnum)
+    }
+
+    // Node tools, npm above all, rename themselves while starting up, which changes neither their pid nor their comm.
+    private func staticInfo(_ proc: KernelProcess, cached: StaticInfo?, at date: Date) -> StaticInfo {
+        guard let cached, cached.comm == proc.comm else { return loadStaticInfo(proc) }
+        guard date < cached.mayRenameUntil else { return cached }
+        let fresh = loadStaticInfo(proc)
+        return fresh.arguments.isEmpty ? cached : fresh
+    }
+
+    // npm keeps its own name until it has fetched the package it was asked to run, however long that takes.
+    private static func mayRenameUntil(_ arguments: [String], startTime: Date) -> Date {
+        let isStartingNpm = arguments.contains { npmNames.contains(($0 as NSString).lastPathComponent) }
+        return isStartingNpm ? .distantFuture : startTime.addingTimeInterval(renameWindow)
     }
 
     private func loadStaticInfo(_ proc: KernelProcess) -> StaticInfo {
@@ -331,11 +405,13 @@ final class ProcessSampler {
             responsiblePid: ProcessIntrospection.responsiblePid(proc.pid),
             comm: proc.comm,
             workingDirectory: isRuntime ? ProcessResources.workingDirectory(proc.pid) : nil,
-            tracksPorts: isRuntime || isUserTool
+            tracksPorts: isRuntime || isUserTool,
+            mayRenameUntil: isRuntime ? Self.mayRenameUntil(arguments, startTime: proc.startTime) : .distantPast
         )
     }
 }
 
 private extension UInt64 {
     func saturatingSub(_ other: UInt64) -> UInt64 { self > other ? self - other : 0 }
+    func saturatingAdd(_ other: UInt64) -> UInt64 { self > .max - other ? .max : self + other }
 }

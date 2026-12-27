@@ -87,11 +87,12 @@ actor SamplingEngine {
         return Frame(date: Date(), elapsed: elapsedSinceLastTick(), system: system, groups: groups, processCount: samples.count)
     }
 
-    // Uptime pauses during sleep, the same clock the per-process counters use, so totals stay consistent across sleep.
+    // Runs from one set of process readings to the next, the time their rates are averaged over, so rate times elapsed is what
+    // was really used even when a tick is slow. Uptime pauses during sleep, as those counters do.
     private func elapsedSinceLastTick() -> TimeInterval? {
-        let now = DispatchTime.now().uptimeNanoseconds
+        let now = processSampler.readAt
         defer { lastTickUptime = now }
-        guard let lastTickUptime, now > lastTickUptime else { return nil }
+        guard let now, let lastTickUptime, now > lastTickUptime else { return nil }
         return Double(now - lastTickUptime) / 1_000_000_000
     }
 }
