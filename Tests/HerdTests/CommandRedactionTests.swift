@@ -358,6 +358,22 @@ import Testing
         #expect(!MCPFormat.command(["app", "https://user:\(long.replacing(" ", with: "/"))@host"]).contains("FAKE"))
     }
 
+    // A backslash in an unclosed quote once doubled the time, so a long script could freeze the answer.
+    @Test(arguments: [
+        #"mysql -p"$X"""# + String(repeating: #"line\n"#, count: 18),
+        "printf " + String(repeating: " ", count: 1_000),
+        String(repeating: #"//:?\"#, count: 200),
+        String(repeating: #"value="""#, count: 120),
+    ])
+    func noCommandLineIsSlow(_ line: String) throws {
+        let times = (0..<4).map { _ in
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            _ = MCPFormat.command([line, line, line, line])
+            return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+        }
+        #expect(try #require(times.min()) < 15_000_000)
+    }
+
     private func sample(_ pid: pid_t, _ arguments: [String], ppid: pid_t = 1, name: String = "node") -> ProcessSample {
         ProcessSample(
             id: "\(pid)@1", pid: pid, ppid: ppid, responsiblePid: pid, uid: getuid(), name: name, path: "/usr/local/bin/\(name)",

@@ -129,8 +129,9 @@ enum CommandRedactor {
     private static let closing = #"\\{0,9}["'`\#(apostrophe)](?=[\s,;:)\]}\#(end)])"#
     private static func unclosed(_ stops: String) -> String { #"(?:(?!\#(closing))\#(not(stops)))"# }
     private static let letter = unclosed(#"\s"#)
+    // What comes before the first | only saves time.
     private static let word =
-        #"(?:(?!\#(closing))(?:\\++\#(any)|"(?:\\\#(any)|\#(not(#""\"#)))*"|\$'(?:\\\#(any)|\#(not(#"'\\"#)))*'|'\#(not("'"))*'|\$\(\#(not("()"))*\)|\#(not(#"\s"#))))++"#
+        #"(?:\#(not(#"\s$\\"'`\#(apostrophe)"#))++|(?!\#(closing))(?:\\++\#(any)|"(?:\\\#(any)|\#(not(#""\\"#)))*\\?"|\$'(?:\\\#(any)|\#(not(#"'\\"#)))*'|'\#(not("'"))*'|\$\(\#(not("()"))*\)|\#(not(#"\s"#))))++"#
     private static let untilNextFlag = #"(?:(?!\s+(?:--?[a-z]|\w[\w+.-]*://))\#(any))++"#
     // The same quote again, unless a backslash escapes it.
     private static let endQuote = #"(?<!\\)(?:(?:\\\\){1,9}(?=["'`]))?\k<q>"#
@@ -209,10 +210,12 @@ enum CommandRedactor {
 
     // MARK: Rules
 
+    // The // of an address, with a scheme or without one as in //me:password@server/share.
+    private static let slashes = #"(?<![^\s:="'`\#(value)\#(line)\#(apostrophe)])//"#
     // Addresses: user:password@ even with / ? # or @ in the password, a lone token@, and a login cut off before its @.
     private static let addresses: [(kept: String, secret: String)] = [
         (#"\#(value)\#(not(#"\s"'{"#))*?://(?!\[)"#, #"\#(unclosed("/?#:@"))*:\#(notPort)(?:(?!://)\#(unclosed("")))*(?=@)"#),
-        (#"(?<!/)//(?!\[)"#, #"\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?:(?!://)\#(letter))*(?=@)"#),
+        (#"\#(slashes)(?!\[)"#, #"\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?:(?!\#(slashes))\#(letter))*(?=@)"#),
         (#"://(?!git@)"#, #"\#(unclosed(#"\s/?#@"#))+(?=@)"#),
         (#"://(?!\[)\#(unclosed(#"\s/?#:@"#))*:\#(notPort)(?![*$])"#, "\(letter)+"),
         (#"hooks\.slack\.com/\w+/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot|rtmps?://\#(unclosed(#"\s/"#))+/[\w-]+/"#, "\(letter)+"),
@@ -232,12 +235,13 @@ enum CommandRedactor {
 
     private static func makeValues(unquoted: String) -> [Rule] {
         let secretValue = argument(or: unquoted)
+        // Two of these first look ahead for a name or an @ they need later, only to give up sooner.
         let values: [(kept: String, secret: String)] = [
             // In --token -a1Key2 the last word may be the secret, or a flag with a secret after it, so its mark is kept for that.
             (#"\#(flagged)\#(gap)\#(isValue)\\*["'`\#(apostrophe)]?"#, "(?:" + [(value, end), (#""'`\#(apostrophe)"#, #"\\"'`\#(apostrophe)"#), (#"\s"#, #"=\s"#)]
                 .map { #"(?<=[\#($0)])-[\[\]\w.%-]+(?=\#(flagged)[\#($1)])"# }.joined(separator: "|") + ")"),
             // echo password | docker login --password-stdin
-            (#"(?<![\w-])(?:echo|printf)\s+"#, #"(?:(?!\s?\||(?:echo|printf)\s)(?:\#(quotedText)|\#(not("|;&\n"))))++(?=\s?\|\s*(?:sudo\s(?:[^|;&]{0,99}\s)?(?-i:-\w*S)|[^|;&]{0,200}(?:password-stdin|chpasswd|--with-token|secret\#(named)\s+set)))"#),
+            (#"(?<![\w-])(?:echo|printf)\s++"#, #"(?:(?!\s?\||(?:echo|printf)\s)(?:\#(quotedText)|\#(not("|;&\n"))))++(?=\s?\|\s*(?:sudo\s(?:[^|;&]{0,99}\s)?(?-i:-\w*S)|[^|;&]{0,200}(?:password-stdin|chpasswd|--with-token|secret\#(named)\s+set)))"#),
             // Any value of a Kubernetes secret, but not of a config map.
             (#"--from-literal(?:=|\#(gap))(?<=secret\#(named)[\s\S]{1,400})"#, #"(?:(?<=\#(value)(?:--from-literal=)?)\#(any)+|\#(quoted)|\#(word))"#),
             (#"(?:identified\s+(?:with\s+\S{1,60}\s+)?(?:by|as)(?:\s+password\#(named))?|password\#(named)\s+for\s[^=;]{1,99}=)\s*\#(isValue)"#, "(?:\(quoted)|\(word))"),
@@ -247,7 +251,7 @@ enum CommandRedactor {
             (#"\#(password)(?:\#(gap)\#(isValue))?+(?!\#(portMapping))"#, #"(?:(?<=\#(value)-\w\#(password))\#(any)+|\#(secretValue))"#),
             // key="NAME" value="value", name="value", "name": "value", ["name"] = 'value', {"name": "NAME", "value": "value"},
             // {"value": "value", "name": "NAME"}, ["--name", "value"], set_name("value")
-            (#"(?<![\w-])value\\*["'`]?\s*[:=]\s*"#, #"(?:\#(quoted)|\#(not("\n}\"'`"))++)(?=\#(besideName))"#),
+            (#"(?<![\w-])value\\*["'`]?\s*[:=](?=\#(any)*\#(named))\s*"#, #"(?:\#(quoted)|\#(not("\n}\"'`"))++)(?=\#(besideName))"#),
             (#"\#(anyName)\\*["'`]?\s+value\s*[:=]\s*"#, #"(?:\#(quoted)|\#(not("\n"))+)"#),
             (#"\#(anyName)\\*["'`\])}]*\s*(?:(?::[\w\s.|\[\]]{1,40}(?==))?!?[:=]+>?|(?:\|\||\?\?|or\b)=?)\s*"#, quoted),
             (#"\#(anyName)\\*["'`]\s*,\#(not("{}")){0,300}?["'`]value\\*["'`]\s*:\s*"#, #"(?:\#(quoted)|\#(not(#"\s,}\]"'`"#))+)"#),
@@ -276,7 +280,7 @@ enum CommandRedactor {
             (#"(?<![\w-])(?:setenv|set\#(gap)-\w*x\w*)\#(gap)[\w-]+\#(named)\#(gap)"#, secretValue),
             (#"\#(ownName)(?:\+?=|\\*["'`]?\s+[:=][=>]?\s+)\#(scheme)"#, unquoted),
             // user:password@host with nothing before it.
-            (#"(?<![\w/.@:%+-])(?!(?:npm|jsr|workspace|file|pkg|github|gitlab):)"#, #"[\w.%+-]+\#(anyName)?:(?![/"'`])\#(letter)+(?=@(?!sha\d)[\w\[])"#),
+            (#"(?<![\w/.@:%+-])(?!(?:npm|jsr|workspace|file|pkg|github|gitlab):)"#, #"[\w.%+-]+\#(anyName)?:(?![/"'`])(?=\#(not(#"\s@"#))*+@)\#(letter)+(?=@(?!sha\d)[\w\[])"#),
             // Well-known token shapes, wherever they appear.
             (#"(?<![a-z0-9])"#, #"(?-i:(?:sk-|[prs]k_(?:live|test)_|whsec_|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|xapp-|tskey-|AKIA|ASIA|AIza|ya29\.|eyJ)[\w.-]{8,}"#
                 + #"|(?:npm_|hf_)[A-Za-z0-9]{20,})"#),
