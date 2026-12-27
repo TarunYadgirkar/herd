@@ -10,55 +10,61 @@ final class GPUSampler {
     private static let pidPrefix = "pid "
     private static let fullScale = 100.0
 
-    private var previousTotals: [pid_t: UInt64] = [:]
+    // The registry can take seconds to answer on a busy Mac, so each process's total carries the time it was read.
+    struct Total {
+        var nanos: UInt64
+        var readAt: UInt64
+    }
+
+    private var previousTotals: [pid_t: Total] = [:]
     private var previousTime: UInt64?
 
     init() {}
 
     func sample() -> [pid_t: Double] {
         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        let totals = Self.readTotals()
+        return rates(Self.readTotals(), startedAt: now)
+    }
+
+    func rates(_ totals: [pid_t: Total], startedAt now: UInt64) -> [pid_t: Double] {
         defer {
             previousTotals = totals
             previousTime = now
         }
-        guard let previousTime, now > previousTime else { return [:] }
-        return rates(totals: totals, elapsed: Double(now - previousTime))
-    }
-
-    private func rates(totals: [pid_t: UInt64], elapsed: Double) -> [pid_t: Double] {
+        guard let previousTime else { return [:] }
         var result: [pid_t: Double] = [:]
         result.reserveCapacity(totals.count)
         for (pid, total) in totals {
-            let previous = previousTotals[pid] ?? 0
-            let delta = total > previous ? Double(total - previous) : 0
-            result[pid] = delta / elapsed * Self.fullScale
+            let previous = previousTotals[pid] ?? Total(nanos: 0, readAt: previousTime)
+            guard total.nanos > previous.nanos, total.readAt > previous.readAt else { continue }
+            result[pid] = Double(total.nanos - previous.nanos) / Double(total.readAt - previous.readAt) * Self.fullScale
         }
         return result
     }
 
-    private static func readTotals() -> [pid_t: UInt64] {
+    private static func readTotals() -> [pid_t: Total] {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(acceleratorClass), &iterator) == KERN_SUCCESS else {
             return [:]
         }
         defer { IOObjectRelease(iterator) }
 
-        var totals: [pid_t: UInt64] = [:]
+        var totals: [pid_t: Total] = [:]
         forEach(in: iterator) { accelerator in
             accumulateClients(of: accelerator, into: &totals)
         }
         return totals
     }
 
-    private static func accumulateClients(of accelerator: io_object_t, into totals: inout [pid_t: UInt64]) {
+    private static func accumulateClients(of accelerator: io_object_t, into totals: inout [pid_t: Total]) {
         var children: io_iterator_t = 0
         guard IORegistryEntryGetChildIterator(accelerator, kIOServicePlane, &children) == KERN_SUCCESS else { return }
         defer { IOObjectRelease(children) }
 
         forEach(in: children) { client in
             guard let pid = creatorPid(of: client) else { return }
-            totals[pid, default: 0] += gpuTime(of: client)
+            let nanos = (totals[pid]?.nanos ?? 0) + gpuTime(of: client)
+            totals[pid] = Total(nanos: nanos, readAt: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
         }
     }
 

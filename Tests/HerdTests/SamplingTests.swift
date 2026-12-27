@@ -132,6 +132,14 @@ import Testing
     }
 }
 
+@Test func aSlowGPUReadCountsTowardsItsRate() {
+    let sampler = GPUSampler()
+    let second: UInt64 = 1_000_000_000
+    #expect(sampler.rates([1: .init(nanos: 0, readAt: 0)], startedAt: 0).isEmpty)
+    // Asked for after 1 s, but the registry only answered 4 s later.
+    #expect(sampler.rates([1: .init(nanos: 4 * second, readAt: 5 * second)], startedAt: second)[1] == 80)
+}
+
 // Reading a process while the kernel is halfway through counting its I/O has returned 18446744073709535232 bytes written.
 @Test func writtenBytesCaughtMidwayAreNotAHugeNumber() {
     #expect(ProcessSampler.bytesWritten(18_446_744_073_709_535_232) == 0)
