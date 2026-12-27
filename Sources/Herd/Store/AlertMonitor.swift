@@ -226,10 +226,10 @@ final class AlertMonitor {
             content.categoryIdentifier = AlertAction.category
             content.userInfo = [AlertAction.groupKey: group.id]
         }
-        Self.log.notice("posting alert \(key, privacy: .public): \(title, privacy: .public)")
+        Self.log.notice("posting alert \(key): \(title)")
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil)) { error in
             guard let error else { return }
-            Self.log.error("alert \(key, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            Self.log.error("alert \(key) failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 }
