@@ -50,9 +50,11 @@ final class OffscreenWindow {
         settle()
         // SwiftUI's elements answer the accessibility calls without declaring the protocol, so they are asked as plain objects.
         func collect(_ element: AnyObject) -> [String] {
-            let hasValue = element.responds(to: NSSelectorFromString("accessibilityValue"))
-            let value: Any? = hasValue ? (element as? NSObject)?.value(forKey: "accessibilityValue") : nil
-            let texts = [element.accessibilityLabel?() ?? nil, value.map { "\($0)" }]
+            // A chart is a group to SwiftUI, and says its value only in the description.
+            let values = ["accessibilityValue", "accessibilityValueDescription"].map { key in
+                element.responds(to: NSSelectorFromString(key)) ? (element as? NSObject)?.value(forKey: key).map { "\($0)" } : nil
+            }
+            let texts = [element.accessibilityLabel?() ?? nil] + values
             let own = texts.compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " = ")
             let children = (element as? NSTableView).map(cells) ?? (element.accessibilityChildren?() ?? nil) ?? []
             return (own.isEmpty ? [] : [own]) + children.flatMap { collect($0 as AnyObject) }

@@ -15,8 +15,8 @@ struct CPUPerformanceView: View {
         PerformanceChart(
             title: "CPU usage",
             series: ChartSeries.stacked([
-                ChartLayer(name: "Programs", color: ChartPalette.cpuUser, values: context.points.map(\.cpuUser)),
-                ChartLayer(name: "Kernel", color: ChartPalette.cpuSystem, values: context.points.map(\.cpuSystem)),
+                ChartLayer(name: "Programs", color: ChartPalette.cpuUser, values: context.points.map(\.cpuUser), recordedPeak: context.peak(\.cpuUser)),
+                ChartLayer(name: "Kernel", color: ChartPalette.cpuSystem, values: context.points.map(\.cpuSystem), recordedPeak: context.peak(\.cpuSystem)),
             ]),
             unit: .fraction,
             context: context,
