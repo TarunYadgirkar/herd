@@ -192,7 +192,7 @@ struct ProcessTableView: View, Equatable {
 
     private func metricColumn(_ column: MetricColumn, value: KeyPath<TableRowItem, Double>) -> some TableColumnContent<TableRowItem, KeyPathComparator<TableRowItem>> {
         TableColumn(column.title, value: value) { row in
-            if isUnavailable(row, column) {
+            if row.lacks(column) {
                 Text("–")
                     .font(.metric)
                     .foregroundStyle(.tertiary)
@@ -207,14 +207,6 @@ struct ProcessTableView: View, Equatable {
         .width(min: 64, ideal: column == .network || column == .disk ? 96 : 76)
         .customizationID(column.rawValue)
         .defaultVisibility(column == .disk || column == .gpu || column == .energy ? .hidden : .automatic)
-    }
-
-    private func isUnavailable(_ row: TableRowItem, _ column: MetricColumn) -> Bool {
-        switch column {
-        case .energy: row.lacksPower
-        case .disk: row.lacksDisk
-        default: row.isUnavailable
-        }
     }
 
     private func resolve(_ ids: Set<TableRowItem.ID>) -> [TableRowItem] {
@@ -269,7 +261,8 @@ private final class RowBoxes {
         func boxes(_ rows: [TableRowItem]) -> [RowBox] {
             rows.map { item in
                 // SwiftUI gives a row its triangle only when the row first appears, so one that gains children has to be a new row.
-                let id = item.children == nil ? item.id : item.id + "/children"
+                // No path can hold a NUL, so the new id is never another project's.
+                let id = item.children == nil ? item.id : item.id + "\u{0}"
                 let box = byID[id] ?? RowBox(id: id, item)
                 box.item = item
                 box.children = item.children.map(boxes)

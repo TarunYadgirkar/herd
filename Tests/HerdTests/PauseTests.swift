@@ -63,7 +63,7 @@ import Testing
 
     // The table takes new rows only every few seconds, so without a pause its rows can be behind the header.
     @Test func theTableStandsAtTheSameMomentAsTheHeaderWhilePaused() throws {
-        let suite = "herd-tests-\(UUID().uuidString)"
+        let suite = FileManager.default.temporaryDirectory.path + "/herd-tests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         show(cpu: 1, after: 0)

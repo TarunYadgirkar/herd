@@ -88,6 +88,15 @@ struct TableRowItem: Identifiable, Sendable, Equatable {
     }
 
     var members: [GroupedProcess] { part ?? process.map { [$0] } ?? group.processes }
+
+    // True when the row shows a dash for the column. Its metrics can still hold a number, such as a share of the graphics power.
+    func lacks(_ column: MetricColumn) -> Bool {
+        switch column {
+        case .energy: lacksPower
+        case .disk: lacksDisk
+        default: isUnavailable
+        }
+    }
 }
 
 extension ProcessSample {
@@ -240,7 +249,9 @@ enum TableRowBuilder {
     static func sorted(_ rows: [TableRowItem], using comparators: [KeyPathComparator<TableRowItem>]) -> [TableRowItem] {
         guard let first = comparators.first else { return rows }
         let column = metric(for: first.keyPath)
-        let shown = sortValue(for: first.keyPath).map { value in { (row: TableRowItem) in column?.displayed(value(row)) ?? value(row) } }
+        let shown = sortValue(for: first.keyPath).map { value in
+            { (row: TableRowItem) in column.map { row.lacks($0) ? 0 : $0.displayed(value(row)) } ?? value(row) }
+        }
         return sorted(rows, value: shown, ascending: first.order == .forward)
     }
 

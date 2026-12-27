@@ -299,7 +299,8 @@ final class MonitorStore {
     }
 
     private func saveHistoryIfDue(at date: Date) {
-        guard date.timeIntervalSince(lastHistorySave) >= Self.historySaveInterval else { return }
+        // The time since the last save is below zero once the clock has been set back.
+        guard !(0..<Self.historySaveInterval).contains(date.timeIntervalSince(lastHistorySave)) else { return }
         lastHistorySave = date
         archive.save()
     }

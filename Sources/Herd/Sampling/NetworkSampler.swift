@@ -104,8 +104,10 @@ final class NetworkSampler: @unchecked Sendable {
 
     // nettop block-buffers into pipes and spins at >100% CPU on stdin EOF, so script(1) gives it a pty.
     // script also makes that pty nettop's controlling terminal: if Herd dies, script takes SIGPIPE and nettop SIGHUP.
-    private func arguments() -> [String] {
-        ["-q", "/dev/null", Self.nettopPath, "-P", "-x", "-n", "-s", String(Int(interval)), "-L", "0", "-J", "bytes_in,bytes_out"]
+    // If script is stopped before that, no SIGHUP ever comes and nettop would spin on a dead pty. echo fails on one, so nettop never starts.
+    func arguments() -> [String] {
+        ["-q", "/dev/null", "/bin/sh", "-c", "echo && exec \"$0\" \"$@\"", Self.nettopPath]
+            + ["-P", "-x", "-n", "-s", String(Int(interval)), "-L", "0", "-J", "bytes_in,bytes_out"]
             + traffic.interfaces.flatMap { ["-t", $0] }
     }
 
@@ -159,7 +161,7 @@ final class NetworkSampler: @unchecked Sendable {
         isBaselineBlock = true
     }
 
-    private func consumeLocked(_ bytes: Data) {
+    func consumeLocked(_ bytes: Data) {
         lineBuffer.append(contentsOf: bytes)
         var lineStart = lineBuffer.startIndex
         while let newlineIndex = lineBuffer[lineStart...].firstIndex(of: Self.newline) {
@@ -191,7 +193,8 @@ final class NetworkSampler: @unchecked Sendable {
     private func publishLocked(_ pid: pid_t, totals: Rate, at now: Date) {
         let previous = previousTotals[pid]
         let before: Rate = previous?.bytes ?? (0, 0)
-        let seconds = max(previous.map { now.timeIntervalSince($0.at) } ?? interval, 1)
+        // nettop never reports faster than its interval, so readings closer together than that were only held up on the way here.
+        let seconds = max(previous.map { now.timeIntervalSince($0.at) } ?? interval, interval)
         published[pid] = (max(totals.inBps - before.inBps, 0) / seconds, max(totals.outBps - before.outBps, 0) / seconds)
         previousTotals[pid] = (totals, now)
         publishedAt = now
