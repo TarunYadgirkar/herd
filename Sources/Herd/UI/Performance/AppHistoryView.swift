@@ -5,7 +5,7 @@ struct AppHistoryView: View {
     @State private var sortOrder = [KeyPathComparator(\AppUsage.energyWattHours, order: .reverse)]
 
     var body: some View {
-        let usage = store.archive.appUsageToday
+        let usage = store.windowArchive.appUsageToday
         let total = usage.reduce(0) { $0 + $1.energyWattHours }
         Group {
             if usage.isEmpty {
@@ -21,7 +21,7 @@ struct AppHistoryView: View {
                 }
             }
         }
-        .navigationSubtitle("\(PerformanceFormat.wattHours(total)) used today")
+        .navigationSubtitle("\(store.isPaused ? "Paused · " : "")\(PerformanceFormat.wattHours(total)) used today")
     }
 }
 

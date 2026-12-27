@@ -68,11 +68,18 @@ private struct GeneralSettings: View {
                 Text("System processes")
             } footer: {
                 SettingsFooter(
-                    "This runs a helper as root. Without it, system processes update every 10 seconds and show no power or disk figures."
+                    "This runs a helper as root. Without it, system processes update every 10 seconds and show no \(Self.missingFigures) figures."
                 )
             }
         }
     }
+
+    // Intel Macs work out every process's power from its CPU time.
+    #if arch(x86_64)
+    private static let missingFigures = "disk"
+    #else
+    private static let missingFigures = "power or disk"
+    #endif
 
     private static var modeHelp: String {
         let light = Int(SamplingEffort.efficient.interval.rawValue)

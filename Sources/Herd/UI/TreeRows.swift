@@ -50,7 +50,8 @@ enum TreeRowBuilder {
             isApproximate: sample.isApproximate,
             isSuspended: sample.isSuspended,
             isUnavailable: sample.isUnavailable,
-            lacksCounters: !sample.hasDetailedCounters,
+            lacksPower: sample.lacks(.energy),
+            lacksDisk: sample.lacks(.disk),
             badges: TableRowItem.Badges([sample]),
             children: kids.isEmpty ? nil : kids
         )

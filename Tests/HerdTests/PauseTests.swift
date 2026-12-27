@@ -1,0 +1,189 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import Herd
+
+@MainActor
+@Suite(.serialized) struct PauseTests {
+    private let store = MonitorStore.fixture()
+    private let start = Date()
+
+    private func app(cpu: Double) -> AppGroup {
+        .fixture("bundle:editor", bundle: "/Applications/Editor.app", main: 500, [(.fixture(pid: 500, name: "Editor", cpu: cpu), "Editor")])
+    }
+
+    private func show(cpu: Double, after seconds: TimeInterval) {
+        store.show([app(cpu: cpu)], cpu: cpu / 100, at: start.addingTimeInterval(seconds))
+    }
+
+    @Test func theMenuBarOtherMacsAndAssistantsStayLiveWhilePaused() {
+        show(cpu: 10, after: 0)
+        store.isPaused = true
+        show(cpu: 80, after: 2)
+        #expect(store.headline.cpu == 0.8)
+        #expect(store.latestSystem?.cpuTotal == 0.8)
+        #expect(store.mcpSnapshot?.groups.first?.metrics.cpu == 80)
+        #expect(store.liveGroups.first?.metrics.cpu == 80)
+        #expect(store.liveSystem.cpuTotal == 0.8)
+        #expect(store.liveSystemHistory.cpu.latest > 0.7)
+    }
+
+    @Test func everythingTheMainWindowShowsStandsStillUntilResumed() {
+        show(cpu: 10, after: 0)
+        show(cpu: 20, after: 2)
+        store.isPaused = true
+        for tick in 2...20 { show(cpu: 80, after: Double(tick) * 2) }
+        #expect(store.groups.first?.metrics.cpu == 20)
+        #expect(store.group(id: "bundle:editor")?.metrics.cpu == 20)
+        #expect(store.system.cpuTotal == 0.2)
+        #expect(store.projectActivity.date == start.addingTimeInterval(2))
+        #expect(store.systemHistory.cpu.values.count == 1)
+        #expect(store.history(for: "bundle:editor").cpu.values == [20])
+        #expect(store.currentHistory(for: "bundle:editor").cpu.values == [20])
+        #expect(store.windowArchive.points(in: .fiveMinutes).count == 1)
+        #expect(store.windowArchive.appUsageToday.first?.cpuSeconds == 0.4)
+
+        store.isPaused = false
+        #expect(store.groups.first?.metrics.cpu == 80)
+        #expect(store.system.cpuTotal == 0.8)
+        #expect(store.history(for: "bundle:editor").cpu.values.count == 20)
+        #expect(store.windowArchive.points(in: .fiveMinutes).count == 20)
+    }
+
+    // Rows aren't published while something covers the window, but the numbers above them are.
+    @Test func pausingACoveredWindowFreezesEverythingAtOneMoment() {
+        show(cpu: 1, after: 0)
+        var system = SystemSnapshot()
+        system.cpuUser = 0.9
+        store.apply(Frame(date: start.addingTimeInterval(2), elapsed: 2, system: system, groups: [app(cpu: 90)], processCount: 1), recordsHistory: true)
+        store.isPaused = true
+        #expect(store.system.cpuTotal == 0.9)
+        #expect(store.groups.first?.metrics.cpu == 90)
+    }
+
+    // Refresh Now takes a frame outside the usual rhythm.
+    @Test func refreshNowMovesAPausedWindowOnWithoutResumingIt() {
+        show(cpu: 10, after: 0)
+        store.isPaused = true
+        store.show([app(cpu: 60)], cpu: 0.6, at: start.addingTimeInterval(1), forced: true)
+        show(cpu: 80, after: 2)
+        #expect(store.isPaused)
+        #expect(store.groups.first?.metrics.cpu == 60)
+        #expect(store.system.cpuTotal == 0.6)
+    }
+
+    @Test func closingTheWindowIsReportedApartFromHidingIt() {
+        _ = NSApplication.shared
+        var closes = 0
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Color.clear.background(WindowVisibilityReader(onChange: { _ in }, onClose: { closes += 1 })))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #expect(closes == 0)
+        window.close()
+        #expect(closes == 1)
+    }
+
+    @Test func closingTheMainWindowResumesIt() {
+        show(cpu: 10, after: 0)
+        store.isMainWindowOpen = true
+        store.isPaused = true
+        store.isMainWindowOpen = false
+        #expect(!store.isPaused)
+    }
+
+    @Test func historyKeepsRecordingWhilePaused() {
+        show(cpu: 10, after: 0)
+        store.isPaused = true
+        for tick in 1...5 { show(cpu: 80, after: Double(tick) * 2) }
+        #expect(store.archive.points(in: .fiveMinutes).count == 5)
+    }
+
+    @Test func alertsStillFireWhilePaused() {
+        show(cpu: 10, after: 0)
+        store.isPaused = true
+        for tick in 1...100 { show(cpu: 200, after: Double(tick) * 2) }
+        #expect(store.alerts.recent.contains { $0.key == "cpu:bundle:editor" })
+    }
+}
+
+// A paused window can show rows whose processes ended long ago.
+@MainActor
+@Suite(.serialized) struct FrozenRowActionTests {
+    private let store = MonitorStore.fixture()
+    private let old: Sleeper
+    private let new: Sleeper
+    private let actions: ActionController
+
+    init() throws {
+        old = try Sleeper()
+        new = try Sleeper()
+        actions = ActionController(store: store)
+    }
+
+    private func project(_ members: [Sleeper]) throws -> AppGroup {
+        .fixture("shop", project: "/Users/x/shop", try members.map { (try $0.sample(), "server \($0.pid)") })
+    }
+
+    private func app(_ members: [Sleeper]) throws -> AppGroup {
+        .fixture("bundle:editor", bundle: "/Applications/Editor.app", main: members[0].pid, try members.map { (try $0.sample(name: "Editor"), "Editor") })
+    }
+
+    private func pausedRow() throws -> TableRowItem {
+        try #require(TableRowBuilder.rows(for: store.groups, query: "").first)
+    }
+
+    @Test func quittingAProjectLeavesWhatStartedAfterThePause() throws {
+        store.show([try project([old])])
+        store.isPaused = true
+        store.show([try project([old, new])])
+        actions.request(.quit, on: try pausedRow())
+        #expect(old.exits(within: 2))
+        #expect(!new.exits(within: 0.3))
+        #expect(actions.toast == "Asked 1 shop process to quit")
+    }
+
+    // The menu bar list stays live, so what it names is the project as it runs now.
+    @Test func theMenuBarStillEndsTheWholeProjectWhileTheWindowIsPaused() throws {
+        store.show([try project([old])])
+        store.isPaused = true
+        let asked = try #require(store.liveGroups.first)
+        store.show([try project([old, new])])
+        actions.runConfirmed(.forceQuit, on: asked)
+        #expect(old.exits(within: 2))
+        #expect(new.exits(within: 2))
+    }
+
+    @Test func quittingAnAppThatWasReopenedSinceThePauseDoesNothing() throws {
+        store.show([try app([old])])
+        store.isPaused = true
+        store.show([try app([new])])
+        actions.request(.quit, on: try pausedRow())
+        #expect(actions.toast == "bundle:editor has already exited.")
+        #expect(!new.exits(within: 0.3))
+    }
+
+    @Test func pausingAnAppStillReachesTheHelpersItStartedSince() throws {
+        store.show([try app([old])])
+        store.isPaused = true
+        store.show([try app([old, new])])
+        actions.request(.suspend, on: try pausedRow())
+        actions.confirm()
+        #expect(old.isStopped)
+        #expect(new.isStopped)
+    }
+
+    // macOS hands a finished process's pid to a new one, so the row's pid can belong to a stranger.
+    @Test func aReusedPidIsNotQuit() throws {
+        let earlier = ProcessSample.fixture(pid: new.pid, start: Date(timeIntervalSinceNow: -3_600))
+        let other = try old.sample()
+        store.show([.fixture("shop", project: "/Users/x/shop", [(earlier, "server"), (other, "worker")])])
+        store.isPaused = true
+        let row = try #require(try pausedRow().children?.first { $0.pid == new.pid })
+        store.show([.fixture("shop", project: "/Users/x/shop", [(try new.sample(), "server"), (other, "worker")])])
+        actions.request(.quit, on: row)
+        #expect(actions.toast == "node has already exited.")
+        #expect(!new.exits(within: 0.3))
+    }
+}

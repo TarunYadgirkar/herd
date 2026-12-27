@@ -76,6 +76,8 @@ struct ContentView: View {
         .navigationSubtitle(countSummary)
         .onChange(of: store.requestedSelection, initial: true) { _, requested in
             guard let requested else { return }
+            // The app may have started, or changed, since the window was paused.
+            store.isPaused = false
             scope = .all
             query = ""
             selection = requested
