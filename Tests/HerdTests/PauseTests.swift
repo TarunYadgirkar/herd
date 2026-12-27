@@ -253,6 +253,34 @@ import Testing
         #expect(actions.toast == action.doneMessage("1 bundle:editor process"))
     }
 
+    @Test func stopLeftoversSkipsAToolThatHasBecomeBusySinceThePause() throws {
+        let start = Date()
+        func show(_ minutes: Double, cpu: Double) throws {
+            let tools = try [old, new].map { orphan(try $0.sample(cpu: $0 === old ? cpu : 0)) }
+            store.show([.fixture("shop", project: "/Users/x/shop", tools.map { ($0, "server \($0.pid)") })], at: start.addingTimeInterval(minutes * 60))
+        }
+        for tick in 0...80 { try show(Double(tick) * 0.4, cpu: 0) }
+        store.isPaused = true
+        for tick in 81...90 { try show(Double(tick) * 0.4, cpu: 60) }
+        let page = ProjectInsights.report(groups: store.groups, ledger: store.projectActivity).leftovers
+        #expect(page.count == 2)
+        actions.stopLeftovers(page.filter { $0.root.pid == old.pid })
+        #expect(actions.toast == "Nothing is safe to stop right now.")
+        actions.stopLeftovers(page)
+        #expect(actions.toast == "Asked 1 leftover to quit")
+        #expect(new.exits(within: 2))
+        #expect(old.wasLeftAlone())
+    }
+
+    // The app that started it, whose pid is above the highest one macOS hands out, has quit.
+    private func orphan(_ sample: ProcessSample) -> ProcessSample {
+        ProcessSample(
+            id: sample.id, pid: sample.pid, ppid: 1, responsiblePid: 4_000_000, uid: sample.uid, name: sample.name, path: sample.path,
+            arguments: sample.arguments, startTime: sample.startTime, cpuPercent: sample.cpuPercent, memoryBytes: 0, energyWatts: 0,
+            diskReadBps: 0, diskWriteBps: 0, netInBps: 0, netOutBps: 0, gpuPercent: 0, threads: 1, isApproximate: false, isSuspended: false
+        )
+    }
+
     // macOS hands a finished process's pid to a new one, so the row's pid can belong to a stranger.
     @Test func aReusedPidIsNotQuit() throws {
         let earlier = ProcessSample.fixture(pid: new.pid, start: Date(timeIntervalSinceNow: -3_600))

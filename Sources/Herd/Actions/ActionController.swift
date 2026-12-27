@@ -149,6 +149,18 @@ final class ActionController {
         }
     }
 
+    // A paused page goes on offering a tool that has become busy since.
+    func stopLeftovers(_ shown: [ProcessCopy]) {
+        let ids = Set(shown.map(\.id))
+        let current = store.mcpSnapshot.map { ProjectInsights.report(groups: $0.groups, ledger: $0.ledger).leftovers } ?? []
+        let leftovers = current.filter { ids.contains($0.id) }
+        guard !leftovers.isEmpty else {
+            show("Nothing is safe to stop right now.")
+            return
+        }
+        request(.quit, on: leftovers.flatMap(\.members), title: leftovers.count == 1 ? "1 leftover" : "\(leftovers.count) leftovers")
+    }
+
     func confirm() {
         guard let pending else { return }
         self.pending = nil

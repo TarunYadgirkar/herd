@@ -33,9 +33,8 @@ struct LeftoversSection: View {
 
     private var stopButton: some View {
         let leftovers = report.leftovers
-        let title = leftovers.count == 1 ? "1 leftover" : "\(leftovers.count) leftovers"
         return Button("Stop Leftovers", systemImage: "xmark.circle") {
-            actions.request(.quit, on: leftovers.flatMap(\.members), title: title)
+            actions.stopLeftovers(leftovers)
         }
         .controlSize(.small)
         .disabled(leftovers.isEmpty)
