@@ -80,7 +80,7 @@ import Testing
     }
 
     @Test func theMenuBarListSaysPowerIsUnknown() throws {
-        let suite = "herd-tests-\(UUID().uuidString)"
+        let suite = FileManager.default.temporaryDirectory.path + "/herd-tests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(MetricColumn.energy.rawValue, forKey: "menuBarMetric")

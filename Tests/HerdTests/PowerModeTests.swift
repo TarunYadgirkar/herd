@@ -27,7 +27,7 @@ import Testing
     private static let note = "When Herd's Mode is Light, app traffic is counted only while a Herd window is showing"
 
     @Test(arguments: zip(PowerMode.allCases, [true, false, true])) func appearsOnlyWhereLightCanApply(mode: PowerMode, isShown: Bool) throws {
-        let suite = "herd-tests-\(UUID().uuidString)"
+        let suite = FileManager.default.temporaryDirectory.path + "/herd-tests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = MonitorStore.fixture()
