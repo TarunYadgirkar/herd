@@ -406,15 +406,20 @@ private func spawnChild(_ command: String...) throws -> pid_t {
         }
         let chatter = try LocalChatter()
         var ticks = 0
+        // The highest readings, because a busy Mac can hold this test up long enough for one to miss the traffic.
+        var highest = (network: 0.0, local: 0.0)
         // Two more seconds once local traffic shows up, so the other reader has listed every process too.
         while ticks < 20 {
             chatter.send(bytes: 100_000)
             try await Task.sleep(for: .milliseconds(100))
-            if local.rates()[getpid()] != nil { ticks += 1 }
+            let rate = network.rates()[getpid()] ?? (0, 0)
+            highest.network = max(highest.network, rate.inBps + rate.outBps)
+            guard let localRate = local.rates()[getpid()] else { continue }
+            highest.local = max(highest.local, localRate.outBps)
+            ticks += 1
         }
-        let rate = network.rates()[getpid()] ?? (0, 0)
-        #expect(rate.inBps + rate.outBps < 100_000)
-        #expect(try #require(local.rates()[getpid()]).outBps > 100_000)
+        #expect(highest.network < 100_000)
+        #expect(highest.local > 100_000)
     }
 
     // nettop's readings pile up while Herd can't run, and then arrive all at once.
