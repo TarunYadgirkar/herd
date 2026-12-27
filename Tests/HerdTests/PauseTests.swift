@@ -50,6 +50,17 @@ import Testing
         #expect(store.windowArchive.points(in: .fiveMinutes).count == 20)
     }
 
+    // Rows aren't published while something covers the window, but the numbers above them are.
+    @Test func pausingACoveredWindowFreezesEverythingAtOneMoment() {
+        show(cpu: 1, after: 0)
+        var system = SystemSnapshot()
+        system.cpuUser = 0.9
+        store.apply(Frame(date: start.addingTimeInterval(2), elapsed: 2, system: system, groups: [app(cpu: 90)], processCount: 1), recordsHistory: true)
+        store.isPaused = true
+        #expect(store.system.cpuTotal == 0.9)
+        #expect(store.groups.first?.metrics.cpu == 90)
+    }
+
     // Refresh Now takes a frame outside the usual rhythm.
     @Test func refreshNowMovesAPausedWindowOnWithoutResumingIt() {
         show(cpu: 10, after: 0)
@@ -72,6 +83,14 @@ import Testing
         #expect(closes == 0)
         window.close()
         #expect(closes == 1)
+    }
+
+    @Test func closingTheMainWindowResumesIt() {
+        show(cpu: 10, after: 0)
+        store.isMainWindowOpen = true
+        store.isPaused = true
+        store.isMainWindowOpen = false
+        #expect(!store.isPaused)
     }
 
     @Test func historyKeepsRecordingWhilePaused() {

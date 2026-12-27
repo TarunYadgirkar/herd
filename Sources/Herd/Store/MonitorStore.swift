@@ -58,7 +58,13 @@ final class MonitorStore {
 
     var isPaused: Bool {
         get { paused != nil }
-        set { paused = newValue ? newestWindow : nil }
+        set {
+            if newValue { pauseWindow() } else { paused = nil }
+        }
+    }
+    // Pausing only means something while the main window is open, and one left paused would open again later on numbers from hours ago.
+    var isMainWindowOpen = false {
+        didSet { if !isMainWindowOpen { isPaused = false } }
     }
     var requestedSelection: String?
     var powerMode: PowerMode {
@@ -166,8 +172,10 @@ final class MonitorStore {
     var systemHistory: SystemHistory { paused?.systemHistory ?? liveSystemHistory }
     var windowArchive: HistoryArchive { paused?.archive ?? archive }
 
-    private var newestWindow: PausedWindow {
-        PausedWindow(
+    private func pauseWindow() {
+        // Rows wait while something covers the window, and would otherwise be older than the numbers above them.
+        publishDetail()
+        paused = PausedWindow(
             groups: liveGroups, system: liveSystem, projectActivity: liveProjectActivity, systemHistory: recordedSystem,
             groupHistories: groupHistories, archive: HistoryArchive(copying: archive)
         )
@@ -285,10 +293,7 @@ final class MonitorStore {
         // so it never claims there are no processes; after that, per-app data waits until someone can see it.
         if isDetailVisible || liveGroups.isEmpty { publishDetail() }
         // Refresh Now also moves a paused window on to the newest numbers.
-        if isPaused && !recordsHistory {
-            publishDetail()
-            paused = newestWindow
-        }
+        if isPaused && !recordsHistory { pauseWindow() }
         hasFirstFrame = true
     }
 

@@ -61,8 +61,13 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) { ToastView(message: actions.toast) }
         .actionConfirmation(actions)
-        // A window left paused would open again later on numbers from hours ago.
-        .background(WindowVisibilityReader(onChange: { store.setSurface("main", visible: $0) }, onClose: { store.isPaused = false }))
+        .background(WindowVisibilityReader(
+            onChange: { visible in
+                store.setSurface("main", visible: visible)
+                if visible { store.isMainWindowOpen = true }
+            },
+            onClose: { store.isMainWindowOpen = false }
+        ))
         .onChange(of: store.requestedSelection) { _, requested in
             if requested != nil { storedItem = SidebarItem.processes.rawValue }
         }

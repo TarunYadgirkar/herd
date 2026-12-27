@@ -158,6 +158,7 @@ struct HerdCommands: Commands {
                 .keyboardShortcut("f", modifiers: [.command, .option])
             Button(store.isPaused ? "Resume Updates" : "Pause Updates") { store.isPaused.toggle() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!store.isMainWindowOpen)
             Button("Refresh Now") { store.refreshNow() }
                 .keyboardShortcut("r")
         }
