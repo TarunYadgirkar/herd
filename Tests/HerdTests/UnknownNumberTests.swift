@@ -89,6 +89,23 @@ import Testing
         #expect(text.contains("WindowServer, 1 process, Not available"))
     }
 
+    // Graphics and network use are measured separately, so a row that shows a dash can still hold a number.
+    @Test func aDashSortsBelowEveryKnownNumber() {
+        func order(_ service: ProcessSample, by column: KeyPath<TableRowItem, Double> & Sendable) -> [String] {
+            var app = ProcessSample.fixture(pid: 7, name: "Editor")
+            (app.energyWatts, app.gpuPercent, app.netInBps) = (2.5, 5, 10_000)
+            var service = service
+            (service.energyWatts, service.gpuPercent, service.netInBps) = (3, 50, 1_000_000)
+            let rows = TableRowBuilder.rows(for: [service, app].map { AppGroup.fixture($0.name, [($0, $0.name)]) }, query: "")
+            return TableRowBuilder.sorted(rows, using: [KeyPathComparator(column, order: .reverse)]).map(\.title)
+        }
+        #expect(order(sample(), by: \.energy) == ["Editor", "WindowServer"])
+        #expect(order(sample(), by: \.gpu) == ["WindowServer", "Editor"])
+        #expect(order(unreadable(), by: \.energy) == ["Editor", "WindowServer"])
+        #expect(order(unreadable(), by: \.gpu) == ["Editor", "WindowServer"])
+        #expect(order(unreadable(), by: \.network) == ["Editor", "WindowServer"])
+    }
+
     @Test func aStackInTheTableSaysWhatItsProcessesDo() throws {
         func stack(_ samples: [ProcessSample]) throws -> TableRowItem {
             let group = AppGroup.fixture("shop", project: "/Users/x/shop", samples.map { ($0, "worker") } + [(sample(pid: 950, hasCounters: true), "server")])

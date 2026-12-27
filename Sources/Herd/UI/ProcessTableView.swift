@@ -192,7 +192,7 @@ struct ProcessTableView: View, Equatable {
 
     private func metricColumn(_ column: MetricColumn, value: KeyPath<TableRowItem, Double>) -> some TableColumnContent<TableRowItem, KeyPathComparator<TableRowItem>> {
         TableColumn(column.title, value: value) { row in
-            if isUnavailable(row, column) {
+            if row.lacks(column) {
                 Text("–")
                     .font(.metric)
                     .foregroundStyle(.tertiary)
@@ -207,14 +207,6 @@ struct ProcessTableView: View, Equatable {
         .width(min: 64, ideal: column == .network || column == .disk ? 96 : 76)
         .customizationID(column.rawValue)
         .defaultVisibility(column == .disk || column == .gpu || column == .energy ? .hidden : .automatic)
-    }
-
-    private func isUnavailable(_ row: TableRowItem, _ column: MetricColumn) -> Bool {
-        switch column {
-        case .energy: row.lacksPower
-        case .disk: row.lacksDisk
-        default: row.isUnavailable
-        }
     }
 
     private func resolve(_ ids: Set<TableRowItem.ID>) -> [TableRowItem] {
