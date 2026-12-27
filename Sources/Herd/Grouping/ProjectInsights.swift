@@ -37,6 +37,8 @@ struct ProcessCopy: Identifiable, Sendable {
     let isOrphan: Bool
     let isProtected: Bool
     var isListening = false
+    // Its idle time doesn't count then, because Herd wasn't measuring what it sent or received.
+    var hasUnmeasuredConnection = false
 
     var root: ProcessSample { members[0].sample }
     var id: String { root.id }
@@ -46,7 +48,7 @@ struct ProcessCopy: Identifiable, Sendable {
     // a parent that outlives the app it was opened from.
     var hasLostItsSession: Bool { isOrphan && root.ppid <= 1 }
     var isSafeToStop: Bool {
-        hasLostItsSession && !isProtected && !isListening && (idle ?? 0) >= IdleLevel.idleThreshold
+        hasLostItsSession && !isProtected && !isListening && !hasUnmeasuredConnection && (idle ?? 0) >= IdleLevel.idleThreshold
     }
 }
 
@@ -105,12 +107,13 @@ enum ProjectInsights {
 
     static func report(
         groups: [AppGroup], ledger: ActivityLedger, selfPid: pid_t = getpid(),
-        isListening: (pid_t) -> Bool = ProcessIntrospection.isListening
+        isListening: (pid_t) -> Bool = ProcessIntrospection.isListening,
+        hasNetworkSocket: (pid_t) -> Bool = ProcessIntrospection.hasNetworkSocket
     ) -> ProjectReport {
         let context = Context(groups: groups, ledger: ledger, selfPid: selfPid)
         let runtimeGroups = groups.filter(isRuntimeGroup)
         let summaries = runtimeGroups.map(context.summary).sorted { $0.metrics.memory > $1.metrics.memory }
-        let copies = context.copies(in: runtimeGroups, isListening: isListening)
+        let copies = context.copies(in: runtimeGroups, isListening: isListening, hasNetworkSocket: hasNetworkSocket)
         return ProjectReport(
             projects: summaries.filter { !$0.isUnowned },
             unowned: summaries.filter(\.isUnowned),
@@ -201,17 +204,20 @@ private struct Context {
         )
     }
 
-    func copies(in runtimeGroups: [AppGroup], isListening: (pid_t) -> Bool) -> [ProcessCopy] {
+    func copies(in runtimeGroups: [AppGroup], isListening: (pid_t) -> Bool, hasNetworkSocket: (pid_t) -> Bool) -> [ProcessCopy] {
         let members = runtimeGroups.flatMap { group in group.processes.map { (group, $0) } }
         let memberPids = Set(members.map(\.1.sample.pid))
         let children = Dictionary(grouping: members.filter { memberPids.contains($0.1.sample.ppid) }, by: \.1.sample.ppid)
         return members
             .filter { !memberPids.contains($0.1.sample.ppid) }
-            .map { group, root in makeCopy(root: root, group: group, children: children, isListening: isListening) }
+            .map { group, root in
+                makeCopy(root: root, group: group, children: children, isListening: isListening, hasNetworkSocket: hasNetworkSocket)
+            }
     }
 
     private func makeCopy(
-        root: GroupedProcess, group: AppGroup, children: [pid_t: [(AppGroup, GroupedProcess)]], isListening: (pid_t) -> Bool
+        root: GroupedProcess, group: AppGroup, children: [pid_t: [(AppGroup, GroupedProcess)]],
+        isListening: (pid_t) -> Bool, hasNetworkSocket: (pid_t) -> Bool
     ) -> ProcessCopy {
         let tree = [root] + descendants(of: root.sample.pid, children: children)
         let directChild = children[root.sample.pid]?.map(\.1).min { $0.sample.pid < $1.sample.pid }
@@ -219,7 +225,7 @@ private struct Context {
         let samples = tree.map(\.sample)
         let family = family(of: root.sample)
         let isOrphan = ProjectInsights.isOrphan(root.sample, livePids: livePids)
-        return ProcessCopy(
+        var copy = ProcessCopy(
             title: title,
             key: ProjectInsights.normalizedName(title),
             members: tree.map { LabeledProcess(sample: $0.sample, label: $0.title) },
@@ -232,11 +238,24 @@ private struct Context {
             // A tick reads only the TCP ports of dev tools, so an orphan's processes are each looked at in full.
             isListening: family.contains { !$0.listeningPorts.isEmpty || (isOrphan && isListening($0.pid)) }
         )
+        copy.hasUnmeasuredConnection = copy.isSafeToStop && family.contains {
+            (ledger.provenIdle($0.id) ?? 0) < IdleLevel.idleThreshold && hasNetworkSocket($0.pid)
+        }
+        return copy
     }
 
     // Helpers that aren't runtimes (a shell, ffmpeg, a browser) aren't members of the copy, but their work is its work.
+    // macOS makes a debugged process its debugger's child, so one debugged by something it started is its own ancestor too.
     private func family(of sample: ProcessSample) -> [ProcessSample] {
-        [sample] + (childrenByParent[sample.pid] ?? []).flatMap(family)
+        var family: [ProcessSample] = []
+        var seen: Set<pid_t> = []
+        var pending = [sample]
+        while let next = pending.popLast() {
+            guard seen.insert(next.pid).inserted else { continue }
+            family.append(next)
+            pending += childrenByParent[next.pid] ?? []
+        }
+        return family
     }
 
     private func descendants(of pid: pid_t, children: [pid_t: [(AppGroup, GroupedProcess)]]) -> [GroupedProcess] {

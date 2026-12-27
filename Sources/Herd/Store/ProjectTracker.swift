@@ -7,6 +7,8 @@ struct ActivityLedger: Sendable {
     struct Entry: Sendable, Equatable {
         let firstSeen: Date
         let lastActive: Date?
+        // Also starts again while network use isn't being measured, because the process may be using it.
+        let quietSince: Date
     }
 
     static let cpuThreshold = 0.5
@@ -22,7 +24,7 @@ struct ActivityLedger: Sendable {
         self.entries = entries
     }
 
-    func recording(_ samples: [ProcessSample], at date: Date) -> ActivityLedger {
+    func recording(_ samples: [ProcessSample], measuresNetwork: Bool, at date: Date) -> ActivityLedger {
         let step = date.timeIntervalSince(self.date)
         let isGap = step > Self.longestStep
         var next: [String: Entry] = [:]
@@ -30,16 +32,26 @@ struct ActivityLedger: Sendable {
         for sample in samples {
             let skipped = isGap || sample.isSuspended ? step : 0
             let previous = entries[sample.id].map {
-                Entry(firstSeen: $0.firstSeen.addingTimeInterval(skipped), lastActive: $0.lastActive?.addingTimeInterval(skipped))
+                Entry(
+                    firstSeen: $0.firstSeen.addingTimeInterval(skipped), lastActive: $0.lastActive?.addingTimeInterval(skipped),
+                    quietSince: $0.quietSince.addingTimeInterval(skipped)
+                )
             }
-            let lastActive = Self.isActive(sample) ? date : previous?.lastActive
-            next[sample.id] = Entry(firstSeen: previous?.firstSeen ?? date, lastActive: lastActive)
+            let isActive = Self.isActive(sample)
+            next[sample.id] = Entry(
+                firstSeen: previous?.firstSeen ?? date, lastActive: isActive ? date : previous?.lastActive,
+                quietSince: isActive || !measuresNetwork ? date : previous?.quietSince ?? date
+            )
         }
         return ActivityLedger(date: date, entries: next)
     }
 
     func idle(_ id: String) -> TimeInterval? {
         entries[id].map { max(date.timeIntervalSince($0.lastActive ?? $0.firstSeen), 0) }
+    }
+
+    func provenIdle(_ id: String) -> TimeInterval? {
+        entries[id].map { max(date.timeIntervalSince($0.quietSince), 0) }
     }
 
     static func isActive(_ sample: ProcessSample) -> Bool {
@@ -52,8 +64,8 @@ final class ProjectTracker {
     private(set) var ledger = ActivityLedger()
 
     // Every process counts, not only runtimes, because a quiet script can be waiting for a busy helper.
-    func record(_ groups: [AppGroup], at date: Date) {
+    func record(_ groups: [AppGroup], measuresNetwork: Bool, at date: Date) {
         let samples = groups.flatMap { $0.processes.map(\.sample) }
-        ledger = ledger.recording(samples, at: date)
+        ledger = ledger.recording(samples, measuresNetwork: measuresNetwork, at: date)
     }
 }

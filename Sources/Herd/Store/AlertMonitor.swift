@@ -39,11 +39,15 @@ enum AlertAction {
     }
 
     // The part of the group the alert was about, with anything it has started since, or nil if none of it is still running.
-    static func quitTarget(in group: AppGroup, processIDs: [String]) -> AppGroup? {
+    // Parents are read live, because one can be outside the group, like the shell npm starts a script with.
+    static func quitTarget(
+        in group: AppGroup, processIDs: [String], parent: @escaping (pid_t) -> pid_t? = { KernelProcessList.process($0)?.ppid }
+    ) -> AppGroup? {
         let alerted = Set(group.processes.filter { processIDs.contains($0.id) }.map(\.sample.pid))
         let processes = group.processes.filter { process in
-            // Read live, because a parent can be outside the group, like the shell npm starts a script with.
-            sequence(first: process.sample.pid) { KernelProcessList.process($0)?.ppid }.prefix { $0 > 1 }.contains(where: alerted.contains)
+            // Parents form a loop when something a process started is debugging it.
+            var seen: Set<pid_t> = []
+            return sequence(first: process.sample.pid, next: parent).prefix { $0 > 1 && seen.insert($0).inserted }.contains(where: alerted.contains)
         }
         guard !processes.isEmpty else { return nil }
         return AppGroup(

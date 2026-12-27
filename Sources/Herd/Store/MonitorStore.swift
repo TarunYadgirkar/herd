@@ -285,7 +285,7 @@ final class MonitorStore {
         // System readings are cheap to publish and the charts beside them redraw from the archive every tick,
         // so they're always published; otherwise a page's current value freezes while its graph keeps moving.
         liveSystem = frame.system
-        projectTracker.record(frame.groups, at: frame.date)
+        projectTracker.record(frame.groups, measuresNetwork: frame.measuresNetwork, at: frame.date)
         dockGraph.update(cpu: frame.system.cpuTotal)
         let nextHeadline = Headline(cpu: frame.system.cpuTotal, memoryUsed: frame.system.memoryUsed)
         if nextHeadline != headline { headline = nextHeadline }
