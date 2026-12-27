@@ -230,9 +230,7 @@ private struct HistorySection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.groupSpacing) {
             HistoryChart(title: "CPU", values: history.cpu.values, interval: interval, minimumCeiling: 10, format: Format.percent)
-            HistoryChart(title: "Memory", values: history.memory.values, interval: interval, minimumCeiling: 64_000_000) {
-                Format.bytes(UInt64(max($0, 0)))
-            }
+            HistoryChart(title: "Memory", values: history.memory.values, interval: interval, minimumCeiling: 64_000_000, format: Format.bytes)
         }
     }
 }
